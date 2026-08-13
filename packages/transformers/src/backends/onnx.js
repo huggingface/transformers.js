@@ -346,6 +346,75 @@ export async function runInferenceSession(session, ortFeed, ortFetches = undefin
     return apis.IS_WEB_ENV ? serializeOn(webInferenceChain, run, (next) => (webInferenceChain = next)) : run();
 }
 
+/** Bytes per element for the data types that may appear as model cache states (see `StaticCache`). */
+const GPU_TENSOR_BYTES_PER_ELEMENT = Object.freeze({
+    float16: 2,
+    float32: 4,
+    int32: 4,
+    uint32: 4,
+});
+
+/**
+ * Allocate a zero-initialized WebGPU-buffer ONNX tensor.
+ *
+ * @param {string} dataType The tensor data type.
+ * @param {number[]} dims The tensor dimensions.
+ * @returns {Promise<{tensor: import('onnxruntime-common').Tensor, gpuBuffer: import('onnxruntime-common').Tensor.GpuBufferType}>}
+ */
+export async function createGpuBufferTensor(dataType, dims) {
+    const device = await ONNX_ENV?.webgpu?.device;
+    if (!device) {
+        throw new Error("No WebGPU device available. GPU-buffer tensors require the 'webgpu' device in the browser.");
+    }
+    const bytesPerElement = GPU_TENSOR_BYTES_PER_ELEMENT[dataType];
+    if (!bytesPerElement) {
+        throw new Error(
+            `Unsupported data type for a GPU-buffer tensor: '${dataType}'. ` +
+                `Supported types: ${Object.keys(GPU_TENSOR_BYTES_PER_ELEMENT).join(', ')}.`,
+        );
+    }
+    const numElements = dims.reduce((a, b) => a * b, 1);
+    const byteLength = Math.ceil((numElements * bytesPerElement) / 16) * 16; // 16-byte aligned
+    // A larger buffer could be created, but not bound, so every run using it would fail.
+    const maxByteLength = device.limits.maxStorageBufferBindingSize;
+    if (byteLength > maxByteLength) {
+        throw new Error(
+            `Failed to allocate a GPU buffer of ${byteLength} bytes: the device only supports storage buffers ` +
+                `of up to ${maxByteLength} bytes (\`maxStorageBufferBindingSize\`).`,
+        );
+    }
+
+    // `createBuffer` does not throw if the allocation fails: it returns an invalid buffer
+    // and reports the error to the error scopes.
+    device.pushErrorScope('validation');
+    device.pushErrorScope('out-of-memory');
+    let gpuBuffer, scopes;
+    try {
+        gpuBuffer = device.createBuffer({
+            size: byteLength,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+        });
+    } finally {
+        // Popped right away (innermost first), so that the scopes only cover this call.
+        scopes = [device.popErrorScope(), device.popErrorScope()];
+    }
+    try {
+        const [outOfMemory, validation] = await Promise.all(scopes);
+        const error = outOfMemory ?? validation;
+        if (error) {
+            throw new Error(
+                `Failed to allocate a GPU buffer of ${byteLength} bytes ` +
+                    `(${outOfMemory ? 'out of memory' : 'validation error'}): ${error.message}`,
+            );
+        }
+        const tensor = /** @type {any} */ (ONNX.Tensor).fromGpuBuffer(gpuBuffer, { dataType, dims });
+        return { tensor, gpuBuffer };
+    } catch (e) {
+        gpuBuffer.destroy();
+        throw e;
+    }
+}
+
 /**
  * Check if an object is an ONNX tensor.
  * @param {any} x The object to check
