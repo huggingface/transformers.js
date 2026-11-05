@@ -19,4 +19,19 @@ describe("MODEL_SESSION_CONFIG", () => {
     }
     expect(missing).toEqual([]);
   });
+
+  it("should only keep `embed_tokens` outputs on the GPU for image/audio-text-to-text models", () => {
+    // On WebGPU in the browser, `gpu_output_sessions` outputs are returned as GPU tensors, and only `_encode_input`
+    // downloads them. They are therefore only safe for model types that read them through `encode_text` (e.g.,
+    // Florence2's own forward) or `generic_text_to_text_forward`, which passes them straight to the decoder.
+    // Models that run `embed_tokens` with `sessionRun` directly and read `inputs_embeds` on the CPU (e.g., Gemma3n,
+    // Voxtral Realtime, Chatterbox) must not use it.
+    const enabled = Object.entries(MODEL_TYPES)
+      .filter(([, type]) => MODEL_SESSION_CONFIG[type]?.gpu_output_sessions)
+      .map(([name]) => name);
+    expect(enabled).toEqual(["ImageTextToText", "AudioTextToText"]);
+    for (const name of enabled) {
+      expect(MODEL_SESSION_CONFIG[MODEL_TYPES[name]].gpu_output_sessions).toEqual({ embed_tokens: ["inputs_embeds"] });
+    }
+  });
 });
