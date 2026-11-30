@@ -1358,6 +1358,17 @@ describe("Response templates", () => {
       }
     });
 
+    it("does not commit a delimiter whose captures change once the stream continues", () => {
+      // Before a trailing newline the first alternative matches without `tag`; once more text arrives, the second one sets it
+      const template = template_with({ item: { open_pattern: "<i>(?=\\n$)|<i>(?P<tag>)", close: "</i>", transform: { tag: "{tag}", body: "{content}" } } });
+      const text = "<i>\nhello</i>";
+      const expected = parse_response(text, template, { prefix: "" });
+      expect(expected.item).toEqual({ tag: "", body: "hello" });
+      for (let split = 0; split <= text.length; ++split) {
+        expect(stream_all(template, [text.slice(0, split), text.slice(split)]).message).toEqual(expected);
+      }
+    });
+
     it("does not delay a lookahead-only closer that already has its following text", () => {
       const template = template_with({ item: { open: "<item>", close_pattern: "(?=NEXT)" }, content: {} });
       const parser = new ResponseParser(template, { prefix: "" });

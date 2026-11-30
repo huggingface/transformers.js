@@ -7,7 +7,7 @@ import { load_response_template, truncate_past_last_anchor } from './response_te
  *   | { type: 'region_chunk', field: string, text: string, dirty: boolean }
  *   | { type: 'region_close', field: string, value: any }} ResponseEvent
  * An event emitted by {@link ResponseParser}. `dirty` flags chunks from structured parsers (json,
- * xml-inline, kv-lines), whose raw text is only parsed into the final value on close.
+ * xml-inline, kv-lines, python-call-list), whose raw text is only parsed into the final value on close.
  */
 
 /**
@@ -384,7 +384,7 @@ export class ResponseParser {
             return (
                 stable === null ||
                 stable.index + stable[0].length !== m.end ||
-                Object.entries(m.groups).some(([name, value]) => stable.groups?.[name] !== value)
+                Object.entries(stable.groups ?? {}).some(([name, value]) => m.groups[name] !== value)
             );
         }
         if (m.start === m.end) return true;
@@ -396,8 +396,8 @@ export class ResponseParser {
      * region is the null sink (no implicit declared, no explicit open), we
      * silently discard. Every routed chunk emits a `region_chunk` event so
      * consumers can render live; `dirty: true` flags chunks from structured
-     * parsers (json, xml-inline, kv-lines) and transformed text whose raw
-     * text will only be parsed into the final value on close.
+     * parsers (json, xml-inline, kv-lines, python-call-list) whose raw text
+     * will only be parsed into the final value on close.
      * @param {ResponseEvent[]} events
      * @param {string} text
      * @private
