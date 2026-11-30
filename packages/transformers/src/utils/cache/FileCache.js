@@ -120,7 +120,7 @@ export class FileCache {
             let loaded = 0;
 
             await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-            // As in saveBlob, pipeline handles stream errors and waits for close before cleanup or rename.
+            // On success, pipeline resolves once the temp file is closed, so it is safe to rename.
             await pipe(
                 Readable.fromWeb(response.body),
                 async function* (source) {
