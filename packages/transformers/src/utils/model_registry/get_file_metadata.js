@@ -7,7 +7,7 @@ import { handleError, isValidUrl } from '../hub/utils.js';
 import { memoizePromise } from '../memoize_promise.js';
 
 /**
- * @typedef {import('./get_files.js').RegistryLoadingOptions} RegistryLoadingOptions
+ * @typedef {import('./ModelRegistry.js').RegistryLoadingOptions} RegistryLoadingOptions
  */
 
 /**

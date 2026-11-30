@@ -112,6 +112,13 @@ import { clear_cache, clear_pipeline_cache } from './clear_cache.js';
 import { get_available_dtypes } from './get_available_dtypes.js';
 
 /**
+ * @typedef {Omit<import('../hub.js').PretrainedOptions, 'progress_callback'>} RegistryLoadingOptions
+ * Loading options for discovery/cache operations, which do not emit download progress events.
+ * @typedef {RegistryLoadingOptions & Pick<import('../hub.js').ModelSpecificPretrainedOptions, 'dtype'|'device'|'model_file_name'> & {include_tokenizer?: boolean, include_processor?: boolean}} RegistryOptions
+ * Loading and file-selection options consumed by the model registry. Discovery does not support progress callbacks.
+ */
+
+/**
  * Static class for cache and file management operations.
  * Discovery and cache-management methods do not dispatch `progress_callback` events. Use the
  * corresponding model/tokenizer/processor loading APIs for download progress reporting.
@@ -122,7 +129,7 @@ export class ModelRegistry {
      * Get all files (model, tokenizer, processor) needed for a model.
      *
      * @param {string} modelId - The model id (e.g., "onnx-community/bert-base-uncased-ONNX")
-     * @param {import('./get_files.js').RegistryOptions} [options] Loading and file-selection options.
+     * @param {RegistryOptions} [options] Loading and file-selection options.
      * @returns {Promise<string[]>} Array of file paths
      *
      * **Example:**
@@ -141,7 +148,7 @@ export class ModelRegistry {
      *
      * @param {string} task - The pipeline task (e.g., "text-generation", "background-removal")
      * @param {string} modelId - The model id (e.g., "onnx-community/bert-base-uncased-ONNX")
-     * @param {Omit<import('./get_files.js').RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
+     * @param {Omit<RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
      * @returns {Promise<string[]>} Array of file paths
      *
      * **Example:**
@@ -158,7 +165,7 @@ export class ModelRegistry {
      * Get model files needed for a specific model.
      *
      * @param {string} modelId - The model id
-     * @param {Parameters<typeof get_model_files>[1]} [options] Loading and model-file selection options.
+     * @param {Omit<RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and model-file selection options.
      * @returns {Promise<string[]>} Array of model file paths
      *
      * **Example:**
@@ -175,7 +182,7 @@ export class ModelRegistry {
      * Get tokenizer files needed for a specific model.
      *
      * @param {string} modelId - The model id
-     * @param {import('./get_files.js').RegistryLoadingOptions} [options] Discovery options (no progress callbacks).
+     * @param {RegistryLoadingOptions} [options] Discovery options (no progress callbacks).
      * @returns {Promise<string[]>} Array of tokenizer file paths
      *
      * **Example:**
@@ -192,7 +199,7 @@ export class ModelRegistry {
      * Get processor files needed for a specific model.
      *
      * @param {string} modelId - The model id
-     * @param {import('./get_files.js').RegistryLoadingOptions} [options] Discovery options (no progress callbacks).
+     * @param {RegistryLoadingOptions} [options] Discovery options (no progress callbacks).
      * @returns {Promise<string[]>} Array of processor file paths
      *
      * **Example:**
@@ -215,7 +222,7 @@ export class ModelRegistry {
      * An empty array means the model is accessible but has no complete set of ONNX files for any dtype.
      *
      * @param {string} modelId - The model id (e.g., "onnx-community/all-MiniLM-L6-v2-ONNX")
-     * @param {Parameters<typeof get_available_dtypes>[1]} [options] Loading and dtype-discovery options.
+     * @param {Omit<RegistryOptions, 'dtype'|'device'|'include_tokenizer'|'include_processor'>} [options] Loading and dtype-discovery options.
      * @returns {Promise<string[]>} Array of available dtype strings (e.g., ['fp32', 'fp16', 'q4', 'q8']). Empty if the model has no ONNX files.
      * @throws {import('../hub/utils.js').ModelFileNotFoundError} If the model is missing or inaccessible. The Hub returns 401 for nonexistent repositories.
      * @throws {Error} On network or server failures.
@@ -236,7 +243,7 @@ export class ModelRegistry {
      * Returns a plain boolean — use `is_cached_files` if you need per-file detail.
      *
      * @param {string} modelId - The model id
-     * @param {import('./get_files.js').RegistryOptions} [options] Loading and file-selection options.
+     * @param {RegistryOptions} [options] Loading and file-selection options.
      * @returns {Promise<boolean>} Whether all required files are cached
      *
      * **Example:**
@@ -254,7 +261,7 @@ export class ModelRegistry {
      * Automatically determines which files are needed using get_files().
      *
      * @param {string} modelId - The model id
-     * @param {import('./get_files.js').RegistryOptions} [options] Loading and file-selection options.
+     * @param {RegistryOptions} [options] Loading and file-selection options.
      * @returns {Promise<import('./is_cached.js').CacheCheckResult>} Object with allCached boolean and files array with cache status
      *
      * **Example:**
@@ -275,7 +282,7 @@ export class ModelRegistry {
      *
      * @param {string} task - The pipeline task (e.g., "text-generation", "background-removal")
      * @param {string} modelId - The model id
-     * @param {Omit<import('./get_files.js').RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
+     * @param {Omit<RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
      * @returns {Promise<boolean>} Whether all required files are cached
      *
      * **Example:**
@@ -294,7 +301,7 @@ export class ModelRegistry {
      *
      * @param {string} task - The pipeline task (e.g., "text-generation", "background-removal")
      * @param {string} modelId - The model id
-     * @param {Omit<import('./get_files.js').RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
+     * @param {Omit<RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
      * @returns {Promise<import('./is_cached.js').CacheCheckResult>} Object with allCached boolean and files array with cache status
      *
      * **Example:**
@@ -313,7 +320,7 @@ export class ModelRegistry {
      *
      * @param {string} path_or_repo_id - Model id or path
      * @param {string} filename - The file name
-     * @param {import('./get_files.js').RegistryLoadingOptions} [options] Discovery options (no progress callbacks).
+     * @param {RegistryLoadingOptions} [options] Discovery options (no progress callbacks).
      * @returns {Promise<{exists: boolean, size?: number, contentType?: string, fromCache?: boolean}>} File metadata. `exists: false` means the file was not found.
      * @throws {import('../hub/utils.js').ModelFileNotFoundError} If the file is missing or inaccessible. The Hub returns 401 for nonexistent repositories.
      * @throws {Error} On network or server failures.
@@ -333,7 +340,7 @@ export class ModelRegistry {
      * Automatically determines which files are needed and removes them from the cache.
      *
      * @param {string} modelId - The model id (e.g., "onnx-community/gpt2-ONNX")
-     * @param {import('./get_files.js').RegistryOptions} [options] Loading and file-selection options.
+     * @param {RegistryOptions} [options] Loading and file-selection options.
      * @returns {Promise<import('./clear_cache.js').CacheClearResult>} Object with deletion statistics and file status
      *
      * **Example:**
@@ -352,7 +359,7 @@ export class ModelRegistry {
      *
      * @param {string} task - The pipeline task (e.g., "text-generation", "image-classification")
      * @param {string} modelId - The model id (e.g., "onnx-community/gpt2-ONNX")
-     * @param {Omit<import('./get_files.js').RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
+     * @param {Omit<RegistryOptions, 'include_tokenizer'|'include_processor'>} [options] Loading and task-specific file-selection options.
      * @returns {Promise<import('./clear_cache.js').CacheClearResult>} Object with deletion statistics and file status
      *
      * **Example:**
