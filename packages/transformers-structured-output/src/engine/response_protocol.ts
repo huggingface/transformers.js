@@ -362,17 +362,19 @@ function advanceLiteralSearch(
 
 const warnedTemplates = new Set<string>();
 
+type TemplateField = Record<string, unknown>;
+type ResponseTemplate = TemplateField & { fields?: { reasoning_content?: TemplateField; content?: TemplateField } };
+
 /**
  * Builds the thinking-aware protocol from the tokenizer's response template. Templates the
  * protocol cannot represent fall back to the plain constraint with a one-time warning, so an
  * unsupported template never turns a working constraint into an error.
  */
 export function responseProtocol(source: TokenizerSource): ProtocolConfig | undefined {
-    const template = asRecord(asRecord(source)?.response_template);
-    const fields = asRecord(template?.fields);
-    const thinking = asRecord(fields?.reasoning_content);
-    const content = asRecord(fields?.content);
-    if (template === undefined || thinking === undefined || content === undefined) return undefined;
+    const template = (source as { response_template?: ResponseTemplate | null }).response_template;
+    const thinking = template?.fields?.reasoning_content;
+    const content = template?.fields?.content;
+    if (!template || !thinking || !content) return undefined;
     try {
         return buildProtocol(template, thinking, content);
     } catch (error) {
@@ -386,11 +388,7 @@ export function responseProtocol(source: TokenizerSource): ProtocolConfig | unde
         return undefined;
     }
 }
-function buildProtocol(
-    template: Record<string, unknown>,
-    thinking: Record<string, unknown>,
-    content: Record<string, unknown>,
-): ProtocolConfig {
+function buildProtocol(template: TemplateField, thinking: TemplateField, content: TemplateField): ProtocolConfig {
     const thinkingOpen = anchorMatcher(thinking, 'open', 'open_pattern');
     const thinkingClose = Object.hasOwn(thinking, 'close_pattern')
         ? thinkingCloseMatcher(thinking)
@@ -416,7 +414,7 @@ function buildProtocol(
         startAnchor,
     };
 }
-function thinkingCloseMatcher(thinking: Record<string, unknown>): Matcher {
+function thinkingCloseMatcher(thinking: TemplateField): Matcher {
     try {
         const source = thinking.close_pattern;
         if (typeof source !== 'string' || Object.hasOwn(thinking, 'close'))
@@ -434,7 +432,7 @@ function thinkingCloseMatcher(thinking: Record<string, unknown>): Matcher {
         throw new Error(`Unsupported response template reasoning_content close_pattern: ${String(error)}`);
     }
 }
-function anchorMatcher(field: Record<string, unknown>, literalKey: string, patternKey: string): Matcher | undefined {
+function anchorMatcher(field: TemplateField, literalKey: string, patternKey: string): Matcher | undefined {
     if (field[literalKey] !== undefined) {
         const literals = literalAnchor(field[literalKey], `response_template field ${literalKey}`);
         if (literals === undefined) return undefined;
@@ -444,12 +442,12 @@ function anchorMatcher(field: Record<string, unknown>, literalKey: string, patte
         const canExtend = literals.some((a) => literals.some((b) => a !== b && startsWithBytes(a, b)));
         return compileMatcher(source, !canExtend);
     }
-    if (typeof field[patternKey] !== 'string') return undefined;
+    const pattern = field[patternKey];
+    if (typeof pattern !== 'string') return undefined;
     try {
         // The payload DFA ignores outer anchors and combines alternatives as a language, not ordered search.
         // Never use those approximations to truncate a prompt; leave unsupported templates to the parser.
         let inClass = false;
-        const pattern = field[patternKey] as string;
         for (let i = 0; i < pattern.length; ++i) {
             const char = pattern[i];
             if (char === '\\') {
@@ -467,7 +465,7 @@ function anchorMatcher(field: Record<string, unknown>, literalKey: string, patte
                 );
             }
         }
-        const matcher = compileMatcher(field[patternKey] as string, false);
+        const matcher = compileMatcher(pattern, false);
         if (patternKey === 'start_anchor_pattern' && matcher.machine.accepting(matcher.machine.initial)) {
             throw new Error(`nullable start-anchor patterns require parser empty-match semantics: ${pattern}`);
         }
@@ -543,9 +541,4 @@ function lastMatchEnd(machine: ConstraintState<unknown>, bytes: Uint8Array): num
         }
     }
     return last;
-}
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-    return value !== null && (typeof value === 'object' || typeof value === 'function')
-        ? (value as Record<string, unknown>)
-        : undefined;
 }
