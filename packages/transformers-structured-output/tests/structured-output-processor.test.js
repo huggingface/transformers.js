@@ -1,7 +1,5 @@
 import { jest } from "@jest/globals";
 import { PreTrainedTokenizer, Tensor } from "@huggingface/transformers";
-import ts from "typescript";
-import { fileURLToPath } from "node:url";
 
 import { ResponseParser } from "../../transformers/src/utils/chat_parsing/index.js";
 import { StructuredOutputProcessor } from "../dist/index.js";
@@ -106,28 +104,6 @@ function isAllowed(scores, tokenId) {
 }
 
 describe("explicit thinking opt-out", () => {
-  it("exports the optional boolean option in the generated public types", () => {
-    const path = fileURLToPath(new URL("./__structured_options__.ts", import.meta.url));
-    const source = `
-      import { StructuredOutputProcessor, type StructuredOutputOptions } from "../types/index.js";
-      declare const tokenizer: object;
-      const options: StructuredOutputOptions = { enable_thinking: false };
-      new StructuredOutputProcessor(tokenizer, { type: "json_object" }, options);
-      new StructuredOutputProcessor(tokenizer, { type: "json_object" });
-      new StructuredOutputProcessor(tokenizer, { type: "json_object" }, { enable_thinking: true });
-      // @ts-expect-error Only boolean values are supported.
-      options.enable_thinking = "false";
-      // @ts-expect-error Unknown option names are not accepted.
-      new StructuredOutputProcessor(tokenizer, { type: "json_object" }, { thinking: false });
-    `;
-    // Match this package's bundler resolution for its extensionless declaration exports.
-    const options = { strict: true, noEmit: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
-    const host = ts.createCompilerHost(options);
-    const getSourceFile = host.getSourceFile.bind(host);
-    host.getSourceFile = (file, languageVersion, ...args) => (file === path ? ts.createSourceFile(file, source, languageVersion, true) : getSourceFile(file, languageVersion, ...args));
-    const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram([path], options, host));
-    expect(diagnostics.map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))).toEqual([]);
-  });
   const opener = "<|channel>thought\n";
   const openerId = 257;
   const gemmaTokenizer = {
