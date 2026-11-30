@@ -123,6 +123,11 @@ export class AssetLoadingContext {
      */
     resolve(path_or_repo_id, filename, cache = null) {
         const { revision } = this.options;
+        for (const [name, value] of Object.entries({ revision, filename })) {
+            if (String(value).split(/[\\/]/).includes('..')) {
+                throw new Error(`Invalid ${name} ${JSON.stringify(value)}: ".." path segments are not allowed.`);
+            }
+        }
         const requestURL = pathJoin(path_or_repo_id, filename);
         const validModelId = isValidHfModelId(path_or_repo_id);
         const localPath = validModelId ? pathJoin(this.settings.localModelPath, requestURL) : requestURL;

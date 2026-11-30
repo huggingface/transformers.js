@@ -732,6 +732,40 @@ describe("Internal asset loading", () => {
     }
   });
 
+  it("rejects filesystem cache keys that resolve outside the cache directory", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-file-outside-"));
+    try {
+      const fileCache = new FileCache(path.join(directory, "cache"));
+      for (const key of ["model/../../outside/config.json", "../outside.json", "model/.."]) {
+        await expect(fileCache.put(key, jsonResponse({}))).rejects.toThrow("outside the cache directory");
+        await expect(fileCache.match(key)).rejects.toThrow("outside the cache directory");
+        expect(await fileCache.delete(key)).toBe(false);
+      }
+      expect(await fs.readdir(directory)).toEqual([]);
+      // Names that merely start with ".." stay inside
+      await fileCache.put("..model/config.json", jsonResponse({ ok: true }));
+      expect(await (await fileCache.match("..model/config.json")).json()).toEqual({ ok: true });
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["filename", "../other-model/config.json", {}],
+    ["filename", "..\\other-model\\config.json", {}],
+    ["revision", "config.json", { revision: "../other-model" }],
+  ])("rejects .. path segments in the %s, which could point at another model's cache entry (%j)", async (_name, filename, options) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-cache-segments-"));
+    try {
+      env.customCache = new FileCache(directory);
+      await expect(getModelJSON("org/model", filename, true, options)).rejects.toThrow('".." path segments are not allowed');
+      expect(env.fetch).not.toHaveBeenCalled();
+      expect(await fs.readdir(directory)).toEqual([]);
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("returns the repo-layout filesystem path for a versioned asset on download and cache hit", async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-return-path-"));
     try {

@@ -42,6 +42,10 @@ export class FileCache {
             return next ? separator : '';
         });
         const filePath = path.join(this.path, key);
+        const relative = path.relative(this.path, filePath);
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+            throw new Error(`Cache key ${JSON.stringify(request)} resolves outside the cache directory.`);
+        }
         const markerPath = path.join(
             path.dirname(filePath),
             `.${path.basename(filePath)}.transformersjs_cache_version`,
@@ -107,6 +111,8 @@ export class FileCache {
         const randomSuffix = rng._int32().toString(36);
         const tmpPath = filePath + `.tmp.${id}.${randomSuffix}`;
         const markerTmpPath = markerPath + `.tmp.${id}.${randomSuffix}`;
+        /** @type {fs.WriteStream|undefined} */
+        let output;
 
         try {
             const contentLength = response.headers.get('Content-Length');
@@ -125,7 +131,7 @@ export class FileCache {
                         progress_callback?.({ progress, loaded, total });
                     }
                 },
-                fs.createWriteStream(tmpPath),
+                (output = fs.createWriteStream(tmpPath)),
             );
 
             if (version) await fs.promises.writeFile(markerTmpPath, String(version), { flag: 'wx' });
@@ -135,6 +141,9 @@ export class FileCache {
             if (version) await fs.promises.rename(markerTmpPath, markerPath);
             else await fs.promises.rm(markerPath, { force: true });
         } catch (error) {
+            // If the download fails right away, the pipeline can reject while the temp file is still being
+            // opened, which would create it after the cleanup below. Wait for the stream to close first.
+            if (output && !output.closed) await new Promise((resolve) => output.once('close', () => resolve()));
             // Clean up the temp file if an error occurred during download
             try {
                 await fs.promises.unlink(tmpPath);
@@ -152,9 +161,8 @@ export class FileCache {
      * @returns {Promise<boolean>} A Promise that resolves to `true` if the cache entry was deleted, `false` otherwise.
      */
     async delete(request) {
-        const { filePath, markerPath, version } = this.resolve(request);
-
         try {
+            const { filePath, markerPath, version } = this.resolve(request);
             if (!fs.existsSync(filePath)) return false;
             // NOTE: Processes sharing the cache are not coordinated. If another one replaces the entry
             // between this check and the unlink, its replacement is removed and downloaded again on next use.
