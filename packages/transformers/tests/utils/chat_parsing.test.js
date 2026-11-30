@@ -1117,6 +1117,20 @@ describe("Response templates", () => {
       expect(coerce("null", { type: "integer", nullable: true })).toBeNull();
       // Undescribed parameters resolve to no candidate types, making coercion a no-op.
       expect(coerce("7", { description: "no type" })).toEqual("7");
+      // Malformed (non-array) unions are ignored, as in Python, instead of failing the whole parse.
+      for (const anyOf of [{}, { type: "integer" }, false]) expect(coerce("7", { anyOf })).toEqual("7");
+      expect(coerce("7", { oneOf: { type: "integer" }, type: "integer" })).toEqual(7);
+    });
+
+    it("decodes object and array arguments like Python's json.loads", () => {
+      expect(coerce('{"a": NaN, "b": -Infinity}', { type: "object" })).toEqual({ a: NaN, b: -Infinity });
+      expect(coerce("[Infinity]", { type: "array" })).toEqual([Infinity]);
+    });
+
+    it("casts Unicode decimal digits like Python's int() and float()", () => {
+      expect(coerce("１２", { type: "integer" })).toBe(12);
+      expect(coerce("٣.٥", { type: "number" })).toBe(3.5);
+      expect(coerce("𝟗", { type: "integer" })).toBe(9);
     });
 
     it("handles single calls and lists of calls", () => {
@@ -1417,6 +1431,9 @@ describe("Response templates", () => {
       expect(parse("int", " -1_000 ")).toBe(-1000);
       expect(parse("float", "1e3")).toBe(1000);
       expect(parse("float", "-inf")).toBe(-Infinity);
+      // Python's int() and float() accept any Unicode decimal digits
+      expect(parse("int", "１２")).toBe(12);
+      expect(parse("float", "-٣.٥e١")).toBe(-35);
       expect(() => parse("int", "1.5")).toThrow("invalid literal for int()");
       // Only keys directly after `{` or `,` are quoted, so string contents are left alone
       const json = { t: { open: "<t>", close: "</t>", content: "json", content_args: { unquoted_keys: true } } };

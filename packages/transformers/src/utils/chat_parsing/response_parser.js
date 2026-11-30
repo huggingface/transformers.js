@@ -1,4 +1,4 @@
-import { STREAMABLE_PARSERS, is_object, process_field, to_float, to_int } from './content_parsers.js';
+import { STREAMABLE_PARSERS, is_object, parse_content, process_field, to_float, to_int } from './content_parsers.js';
 import { search } from './regex.js';
 import { load_response_template, truncate_past_last_anchor } from './response_templates.js';
 
@@ -34,7 +34,9 @@ function schema_types(schema) {
     const types = typeof declared === 'string' ? [declared] : [];
     if (Array.isArray(declared)) types.push(...declared.filter((t) => typeof t === 'string'));
     for (const union_name of ['anyOf', 'oneOf']) {
-        for (const choice of schema[union_name] ?? []) types.push(...schema_types(choice));
+        // Malformed (non-array) unions declare no types, as in Python.
+        const choices = schema[union_name];
+        if (Array.isArray(choices)) for (const choice of choices) types.push(...schema_types(choice));
     }
     if (schema.nullable && !types.includes('null')) types.push('null');
     return types;
@@ -71,7 +73,7 @@ function coerce(raw, types) {
             }
             if (type_name === 'null' && ['null', 'None'].includes(raw.trim())) return null;
             if (type_name === 'object' || type_name === 'array') {
-                const decoded = JSON.parse(raw);
+                const decoded = parse_content(raw, 'json', {}); // like `json.loads`, accepts NaN and Infinity
                 if (type_name === 'object' ? is_object(decoded) : Array.isArray(decoded)) return decoded;
             }
         } catch {

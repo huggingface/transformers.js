@@ -8,13 +8,30 @@ import { compile_pattern, escape_pattern, search } from './regex.js';
 export const is_object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const type_name = (value) => (value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value);
 
+const UNICODE_DIGIT = /\p{Nd}/u;
+
+/**
+ * Map Unicode decimal digits (e.g. `１２` or `٣`) to ASCII, since Python's `int()` and `float()` accept them.
+ * Each script's digits are a contiguous run from 0 to 9, so a digit's value is its offset into its run.
+ * @param {string} text
+ * @returns {string}
+ */
+function ascii_digits(text) {
+    return text.replace(/(?![0-9])\p{Nd}/gu, (digit) => {
+        const code = /** @type {number} */ (digit.codePointAt(0));
+        let zero = code;
+        while (UNICODE_DIGIT.test(String.fromCodePoint(zero - 1))) --zero;
+        return String((code - zero) % 10);
+    });
+}
+
 /**
  * Python's `int(text)`: optional sign, digits with optional single underscores, surrounding whitespace.
  * @param {string} text
  * @returns {number}
  */
 export function to_int(text) {
-    const value = text.trim();
+    const value = ascii_digits(text.trim());
     if (!/^[+-]?\d+(?:_\d+)*$/.test(value)) throw new Error(`invalid literal for int(): ${JSON.stringify(text)}`);
     return Number(value.replaceAll('_', ''));
 }
@@ -30,7 +47,7 @@ const FLOAT = new RegExp(
  * @returns {number}
  */
 export function to_float(text) {
-    const value = text.trim().toLowerCase();
+    const value = ascii_digits(text.trim()).toLowerCase();
     if (!FLOAT.test(value)) throw new Error(`could not convert string to float: ${JSON.stringify(text)}`);
     return value.endsWith('nan') ? NaN : Number(value.replaceAll('_', '').replace(/inf(?:inity)?$/, 'Infinity'));
 }
