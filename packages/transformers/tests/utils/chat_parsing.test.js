@@ -1,5 +1,6 @@
 import { parse_response, ResponseParser } from "../../src/utils/chat_parsing/index.js";
 import { CONTENT_PARSERS } from "../../src/utils/chat_parsing/content_parsers.js";
+import { compile_pattern, search } from "../../src/utils/chat_parsing/regex.js";
 import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 
@@ -686,6 +687,12 @@ describe("Response templates", () => {
         role: "assistant",
         metadata: { name: "alice", age: "30" },
       });
+    });
+
+    it("xml-inline matches from the start after its shared pattern was used by search", () => {
+      const tag_pattern = String.raw`<(?P<key>\w+)>(?P<value>.*?)</(?P=key)>`;
+      search(compile_pattern(tag_pattern), "<x>1</x><y>2</y><z>3</z>", 0);
+      expect(parse_content("<a>1</a><b>2</b>", "xml-inline", { tag_pattern })).toEqual({ a: "1", b: "2" });
     });
 
     it("rejects invalid templates", () => {
