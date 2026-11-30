@@ -1,8 +1,7 @@
-import { resolveEnv } from '../../env.js';
+import { apis, ENV_TOKEN_ORIGIN, resolveEnv } from '../../env.js';
 import { getCacheForEnvironment, tryCache } from '../cache.js';
 import { FileCache } from '../cache/FileCache.js';
 import { FileResponse } from './FileResponse.js';
-import { ENV_TOKEN_ORIGIN } from './constants.js';
 import { credentialFingerprint } from './credential_fingerprint.js';
 import { isValidHfModelId, isValidUrl, makePretrainedOptionsKey, pathJoin } from './utils.js';
 
@@ -58,14 +57,13 @@ export class AssetLoadingContext {
             cache_dir: options.cache_dir ?? null,
             local_files_only: options.local_files_only ?? false,
         };
-        const isNode = typeof process !== 'undefined' && process?.release?.name === 'node';
-        this.userAgent = isNode
+        this.userAgent = apis.IS_NODE_ENV
             ? `transformers.js/${this.settings.version}; is_ci/${!!process.env?.TESTING_REMOTELY};`
             : null;
         // Authorization headers are never sent outside Node, since that would expose the token to the client.
-        this.token = isNode ? this.settings.hfToken : null;
+        this.token = apis.IS_NODE_ENV ? this.settings.hfToken : null;
         this.tokenFingerprint = credentialFingerprint(this.token);
-        this.tokenOrigin = isNode ? (ENV_TOKEN_ORIGIN.get(this.settings) ?? null) : null;
+        this.tokenOrigin = apis.IS_NODE_ENV ? (ENV_TOKEN_ORIGIN.get(this.settings) ?? null) : null;
         /** @type {Promise<import('../cache.js').CacheInterface|null>|undefined} */
         this.cache = undefined;
     }

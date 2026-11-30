@@ -1,4 +1,5 @@
 import { jest } from "@jest/globals";
+import { spawnSync } from "node:child_process";
 
 import { CrossOriginStorage } from "../../src/utils/cache/CrossOriginStorageCache.js";
 import { env, resolveEnv } from "../../src/env.js";
@@ -188,15 +189,20 @@ describe("Session-scoped resource loading", () => {
     });
 
     it("never sends token headers outside Node", () => {
-      const originalProcess = globalThis.process;
-      try {
+      // `apis.IS_NODE_ENV` is fixed at import, so import the library in a child process with `process` hidden
+      const moduleURL = new URL("../../src/utils/hub/AssetLoadingContext.js", import.meta.url).href;
+      const script = `
+        const proc = globalThis.process;
         globalThis.process = undefined;
+        const { AssetLoadingContext } = await import(${JSON.stringify(moduleURL)});
+        globalThis.process = proc;
         const context = new AssetLoadingContext({ env: { hfToken: "explicit-token", remoteHost: "https://private-hub.example/" } });
-        expect(context.getHeaders("https://huggingface.co/file").has("Authorization")).toBe(false);
-        expect(context.getHeaders("https://private-hub.example/file").has("Authorization")).toBe(false);
-      } finally {
-        globalThis.process = originalProcess;
-      }
+        const headers = ["https://huggingface.co/file", "https://private-hub.example/file"].map((url) => context.getHeaders(url));
+        console.log(JSON.stringify(headers.flatMap((h) => [h.has("Authorization"), h.has("User-Agent")])));
+      `;
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toEqual([false, false, false, false]);
     });
 
     it.each([

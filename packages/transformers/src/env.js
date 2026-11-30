@@ -22,7 +22,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
-import { ENV_TOKEN_ORIGIN } from './utils/hub/constants.js';
 
 const VERSION = '4.4.0-next.0';
 
@@ -169,7 +168,6 @@ const DEFAULT_FETCH = typeof globalThis.fetch === 'function' ? globalThis.fetch.
 // Assigning `undefined` restores that fallback (e.g., when restoring a `{ ...env }` snapshot).
 // `hfToken` is non-enumerable, so `{ ...env }` snapshots don't carry it and restoring one with
 // `Object.assign(env, snapshot)` leaves it untouched: reset it with `env.hfToken = undefined`.
-// NOTE: We keep `HF_ACCESS_TOKEN` for backwards compatibility (as a fallback).
 const readEnvVar = (name) => globalThis.process?.env?.[name];
 let remoteHost;
 let hfToken;
@@ -312,6 +310,7 @@ export const env = {
     /////////////////// Custom fetch /////////////////////
     fetch: DEFAULT_FETCH,
     get hfToken() {
+        // NOTE: We keep `HF_ACCESS_TOKEN` for backwards compatibility (as a fallback).
         return hfToken !== undefined ? hfToken : (readEnvVar('HF_TOKEN') ?? readEnvVar('HF_ACCESS_TOKEN'));
     },
     set hfToken(value) {
@@ -322,6 +321,13 @@ export const env = {
 };
 // Keep the token out of `Object.keys(env)`, `{ ...env }` and `JSON.stringify(env)`.
 Object.defineProperty(env, 'hfToken', { enumerable: false });
+
+/**
+ * The origin of the `remoteHost` that each resolved session environment's `hfToken` was set together with.
+ * Not part of the public API.
+ * @type {WeakMap<object, string>}
+ */
+export const ENV_TOKEN_ORIGIN = new WeakMap();
 
 /**
  * Create a session environment by applying session-scopable overrides to the global defaults.
