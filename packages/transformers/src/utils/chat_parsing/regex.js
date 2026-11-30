@@ -25,6 +25,9 @@ const ESCAPE_REWRITES = new Map([
     ['D', String.raw`\P{Nd}`],
     ['s', String.raw`\p{White_Space}`],
     ['S', String.raw`\P{White_Space}`],
+    // JS has no Unicode-aware \b, so \b and \B use lookarounds, which engines get slightly wrong around astral
+    // characters: V8 can match \B between the halves of a surrogate pair, and JavaScriptCore's lookbehind
+    // misjudges astral word characters (e.g. CJK Extension B). Both only matter for unusual patterns.
     [
         'b',
         `(?:(?<=${UNICODE_WORD_CLASS})(?!${UNICODE_WORD_CLASS})|(?<!${UNICODE_WORD_CLASS})(?=${UNICODE_WORD_CLASS}))`,
@@ -33,8 +36,10 @@ const ESCAPE_REWRITES = new Map([
         'B',
         `(?:(?<=${UNICODE_WORD_CLASS})(?=${UNICODE_WORD_CLASS})|(?<!${UNICODE_WORD_CLASS})(?!${UNICODE_WORD_CLASS}))`,
     ],
-    ['A', String.raw`(?<![\s\S])`],
-    ['Z', String.raw`(?![\s\S])`],
+    // Native anchors (there is never an `m` flag), not lookarounds on [\s\S]: those can match between the
+    // halves of a surrogate pair in V8 and JavaScriptCore, splitting e.g. an emoji.
+    ['A', '^'],
+    ['Z', '$'],
     ['a', String.raw`\x07`],
 ]);
 const CLASS_ESCAPE_REWRITES = new Map([
@@ -54,6 +59,7 @@ const JS_SYNTAX_CHARS = '^$\\.*+?()[]{}|/';
 const HEX_LENGTHS = { x: 2, u: 4, U: 8 };
 
 const QUANTIFIER = /\{(\d*)(,?)(\d*)\}/y;
+const POSIX_CLASS = /\[:\^?[A-Za-z]+:\]/y;
 const GROUP = /\((?:\?(?:(:|=|!|<=|<!)|P?<(\w+)>|P=(\w+)\)))?/y;
 
 /**
@@ -123,6 +129,8 @@ function rewrite_python_to_js(pattern, end_of_input = true) {
         }
         while (pattern[i] !== ']') {
             if (i >= pattern.length) throw new Error('unterminated character set');
+            POSIX_CLASS.lastIndex = i;
+            if (POSIX_CLASS.test(pattern)) throw new Error('POSIX character classes are not supported');
             if (pattern[i] === '\\') {
                 const e = pattern[i + 1];
                 const complement = CLASS_COMPLEMENT_ALTERNATIVES.get(e);
@@ -227,7 +235,7 @@ function rewrite_python_to_js(pattern, end_of_input = true) {
             } else if (c === '|' || c === '^' || c === '$') {
                 ++i;
                 // Python's `$` also matches before a trailing newline
-                const text = c === '$' ? (end_of_input ? String.raw`(?=\n?(?![\s\S]))` : '(?!)') : c;
+                const text = c === '$' ? (end_of_input ? String.raw`(?=\n?$)` : '(?!)') : c;
                 source += text;
                 partial += text;
             } else if (c === '.') {

@@ -1437,8 +1437,18 @@ describe("Response templates", () => {
       expect(parse_response("<c>body\n", template_with({ c: { open: "<c>", close_pattern: "$", content_args: { strip: false } } }), { prefix: "" })).toEqual({ role: "assistant", c: "body" });
     });
 
+    it("does not match end and start anchors inside a surrogate pair", () => {
+      for (const close_pattern of [String.raw`\Z`, "$"]) {
+        const template = template_with({ c: { open: "<c>", close_pattern, content_args: { strip: false } } });
+        expect(parse_response("<c>Hi 😀 there", template, { prefix: "" })).toEqual({ role: "assistant", c: "Hi 😀 there" });
+      }
+      expect(search(compile_pattern(String.raw`\Z`), "😀a", 0).start).toBe(3);
+      expect(search(compile_pattern("$"), "😀\n", 0).start).toBe(2);
+      expect(search(compile_pattern(String.raw`\A`), "a😀", 1)).toBeNull();
+    });
+
     it("reports unsupported regex syntax", () => {
-      for (const open_pattern of ["(?>atomic)", "a++", "(?x)verbose", String.raw`\q`, "(unclosed"]) {
+      for (const open_pattern of ["(?>atomic)", "a++", "(?x)verbose", String.raw`\q`, "(unclosed", "[[:alpha:]]", "[a[:^digit:]]"]) {
         expect(() => parse_response("", template_with({ t: { open_pattern, close: "</t>" } }), { prefix: "" })).toThrow("invalid open_pattern regex");
       }
     });
