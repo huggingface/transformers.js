@@ -214,7 +214,6 @@ export class AssetLoadingContext {
             modelId,
             this.options,
             settings,
-            this.userAgent,
             this.tokenFingerprint,
             this.tokenOrigin,
             ...parts,
