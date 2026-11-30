@@ -444,39 +444,37 @@ function anchorMatcher(field: Record<string, unknown>, literalKey: string, patte
         const canExtend = literals.some((a) => literals.some((b) => a !== b && startsWithBytes(a, b)));
         return compileMatcher(source, !canExtend);
     }
-    if (typeof field[patternKey] === 'string') {
-        try {
-            // The payload DFA ignores outer anchors and combines alternatives as a language, not ordered search.
-            // Never use those approximations to truncate a prompt; leave unsupported templates to the parser.
-            let inClass = false;
-            const pattern = field[patternKey] as string;
-            for (let i = 0; i < pattern.length; ++i) {
-                const char = pattern[i];
-                if (char === '\\') {
-                    ++i;
-                    continue;
-                }
-                if (char === '[') inClass = true;
-                else if (char === ']') inClass = false;
-                else if (
-                    !inClass &&
-                    (char === '^' || char === '$' || (patternKey === 'start_anchor_pattern' && char === '|'))
-                ) {
-                    throw new Error(
-                        `positional assertions and ordered start-anchor alternatives require parser semantics: ${pattern}`,
-                    );
-                }
+    if (typeof field[patternKey] !== 'string') return undefined;
+    try {
+        // The payload DFA ignores outer anchors and combines alternatives as a language, not ordered search.
+        // Never use those approximations to truncate a prompt; leave unsupported templates to the parser.
+        let inClass = false;
+        const pattern = field[patternKey] as string;
+        for (let i = 0; i < pattern.length; ++i) {
+            const char = pattern[i];
+            if (char === '\\') {
+                ++i;
+                continue;
             }
-            const matcher = compileMatcher(field[patternKey] as string, false);
-            if (patternKey === 'start_anchor_pattern' && matcher.machine.accepting(matcher.machine.initial)) {
-                throw new Error(`nullable start-anchor patterns require parser empty-match semantics: ${pattern}`);
+            if (char === '[') inClass = true;
+            else if (char === ']') inClass = false;
+            else if (
+                !inClass &&
+                (char === '^' || char === '$' || (patternKey === 'start_anchor_pattern' && char === '|'))
+            ) {
+                throw new Error(
+                    `positional assertions and ordered start-anchor alternatives require parser semantics: ${pattern}`,
+                );
             }
-            return matcher;
-        } catch (error) {
-            throw new Error(`Unsupported response template ${patternKey}: ${String(error)}`);
         }
+        const matcher = compileMatcher(field[patternKey] as string, false);
+        if (patternKey === 'start_anchor_pattern' && matcher.machine.accepting(matcher.machine.initial)) {
+            throw new Error(`nullable start-anchor patterns require parser empty-match semantics: ${pattern}`);
+        }
+        return matcher;
+    } catch (error) {
+        throw new Error(`Unsupported response template ${patternKey}: ${String(error)}`);
     }
-    return undefined;
 }
 function compileMatcher(source: string, eager: boolean): Matcher {
     return { machine: compileRegex(source) as ConstraintState<unknown>, eager, source };
