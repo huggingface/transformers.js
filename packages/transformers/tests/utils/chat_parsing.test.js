@@ -702,6 +702,9 @@ describe("Response templates", () => {
       expect(() => parse_response("hello", template({ a: { content: "text" }, b: { content: "text" } }))).toThrow("At most one field");
       expect(() => parse_response("<tool>foo</tool>", template({ tool: { open: "<tool>", close: "</tool>", content: "text", transform: { label: "name: {content}" } } }))).toThrow(/\{content\}.*interpolation/);
       expect(() => parse_response("<tool name=foo>body</tool>", template({ tool: { open_pattern: String.raw`<tool name=(?P<name>\w+)>`, close: "</tool>", content: "text" } }))).toThrow(/\["name"\].*'transform'/);
+      for (const open_pattern of [null, 123, {}, true]) {
+        expect(() => parse_response("<x>hi</x>", template({ x: { open_pattern, close: "</x>" } }))).toThrow("'open_pattern' must be a string");
+      }
     });
 
     it("literal list open and close", () => {
@@ -953,6 +956,15 @@ describe("Response templates", () => {
       expect(parser.initial_events.filter((e) => e.type === "region_open").map((e) => e.field)).toEqual(["reasoning_content"]);
       parser.feed("hi</think>");
       expect(parser.finalize()[0]).toEqual({ role: "assistant", reasoning_content: "hi" });
+    });
+
+    it("finds the start anchor after a parse that ended on the same pattern", () => {
+      // The anchor's regex is shared with the field's open; committing that open at EOS must not leave the regex mid-text
+      const template = { start_anchor_pattern: "<A>", fields: { content: {}, x: { open_pattern: "<A>", close: "</x>" } } };
+      const prefix = "user stuff<A>hello";
+      expect(parse_response("", template, { prefix })).toEqual({ content: "hello" });
+      parse_response("some text <A>", template, { prefix: "" });
+      expect(parse_response("", template, { prefix })).toEqual({ content: "hello" });
     });
 
     it("streaming with a prefix matches the one-shot parse", () => {

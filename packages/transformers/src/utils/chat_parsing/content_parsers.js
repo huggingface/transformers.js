@@ -195,10 +195,7 @@ function _xml_inline(text, args) {
     // A Map keeps model-generated keys (e.g. `__proto__`) from touching object prototypes
     const out = new Map();
     const duplicates = new Set();
-    // Compiled patterns are shared, and `matchAll` starts from the regex's `lastIndex`, which `search` may have moved.
-    const { regex } = compile_pattern(tag_pattern);
-    regex.lastIndex = 0;
-    for (const m of text.matchAll(regex)) {
+    for (const m of text.matchAll(compile_pattern(tag_pattern).regex)) {
         const key = m.groups?.key;
         if (key === undefined) {
             throw new Error(`xml-inline: tag_pattern must have a named group 'key'. Pattern: ${tag_pattern}`);

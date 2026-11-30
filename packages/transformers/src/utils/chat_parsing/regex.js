@@ -309,6 +309,7 @@ export function search(pattern, text, position, partial = false) {
     } else {
         pattern.regex.lastIndex = position;
         match = pattern.regex.exec(text);
+        pattern.regex.lastIndex = 0; // the regex is shared, and `matchAll` starts from `lastIndex`
         if (match === null) return null;
     }
     /** @type {Record<string, string>} */

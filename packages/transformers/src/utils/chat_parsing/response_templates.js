@@ -117,6 +117,9 @@ function compile_anchor(scope, field, literal_key, pattern_key) {
         return { ...compile_pattern(ordered.map(escape_pattern).join('|')), literals, literal_can_extend };
     }
     if (Object.hasOwn(field, pattern_key)) {
+        if (typeof field[pattern_key] !== 'string') {
+            throw new Error(`${scope}: '${pattern_key}' must be a string, got ${type_name(field[pattern_key])}`);
+        }
         try {
             return { ...compile_pattern(field[pattern_key]), literals: null, literal_can_extend: false };
         } catch (e) {
