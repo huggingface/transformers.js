@@ -203,9 +203,9 @@ export default () => {
             // In a batch, rows that finish early keep generating; that run-on text must not reach the parser.
             const { config, configs } = pipe.model;
             const generation_config = configs.generation_config;
-            // A list must honour every id, not just the first
             mock_generate([...ids("Paris"), eos, ...ids("Rome")], [...ids("Paris"), ...ids("Rome"), eos]);
             try {
+              // A list must honour every id, not just the first
               pipe.model.config = { ...config, eos_token_id: location === "list" ? [eos + 1, eos] : undefined };
               if (location === "decoder") pipe.model.config.decoder = { eos_token_id: eos };
               configs.generation_config = null;
