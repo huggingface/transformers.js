@@ -686,14 +686,8 @@ export class PreTrainedTokenizer
      * ids) returns a single parsed message; a batch (an array of strings, an array of token-id sequences,
      * or a 2D tensor) returns an array of parsed messages, one per item.
      *
-     * Templates using `content: "python-call-list"` parse a strict list of keyword-argument calls,
-     * e.g. `[get-weather(from='Paris', days=2)]`. Names are ASCII identifiers with optional `-`/`.`
-     * segments and no reserved words. Values are single/double-quoted strings, JSON numbers, lists,
-     * string-keyed dicts, or `True`/`False`/`None` and `true`/`false`/`null`. Strings accept JSON escapes
-     * plus `\'`, but not raw LF/CR or lone surrogates. Integers must be within ±(2^53 - 1), floats must
-     * be finite, and lists/dicts may nest at most 100 levels. Outside strings, only space, tab, LF and CR
-     * count as whitespace. Duplicate names/keys, trailing commas, positional arguments, comments and other
-     * Python syntax are errors for the whole region.
+     * Regions with `content: "python-call-list"` (e.g. `[get_weather(city='Paris', days=2)]`) are parsed with a
+     * strict grammar of keyword-argument calls, without evaluating them; anything else is an error for the region.
      *
      * **Example:** Parse a generated response.
      *
@@ -819,6 +813,8 @@ export class PreTrainedTokenizer
      */
     _decode_sequences(sequences) {
         if (typeof sequences === 'string') return [[sequences], false];
+        // `decode` rejects empty input, but an empty 1D tensor (e.g. no new tokens) is a single empty sequence
+        if (sequences instanceof Tensor && sequences.dims.length === 1 && sequences.size === 0) return [[''], false];
         if (Array.isArray(sequences) && (sequences.length === 0 || typeof sequences[0] === 'string')) {
             return [/** @type {string[]} */ (sequences), true];
         }

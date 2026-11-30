@@ -624,6 +624,15 @@ describe("Response templates", () => {
     expect(tokenizer.parse_response(input_ids.squeeze(0), { prefix: "" })).toEqual(parsed_a);
   });
 
+  it("treats an empty 1D tensor as an empty sequence", () => {
+    const empty = tokenizer("").input_ids.squeeze(0);
+    expect(empty.dims).toEqual([0]);
+    expect(tokenizer.parse_response(empty, { prefix: "" })).toEqual({ role: "assistant" });
+    // As a prefix, it is the same as passing no prefix context
+    expect(tokenizer.parse_response(out_a, { prefix: empty })).toEqual(parsed_a);
+    expect(tokenizer.get_response_parser({ prefix: empty }).initial_events).toEqual([]);
+  });
+
   it("parses batches", () => {
     expect(tokenizer.parse_response([out_a, out_b], { prefix: "" })).toEqual([parsed_a, parsed_b]);
     // A single-item batch returns a one-element list, not a bare message.
