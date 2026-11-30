@@ -233,6 +233,39 @@ export default () => {
       );
 
       it(
+        "chat output the template can't parse is cut after the first EOS token",
+        async () => {
+          const { response_template } = pipe.tokenizer;
+          // Plain text is never valid JSON, so parsing fails.
+          pipe.tokenizer.response_template = {
+            defaults: { role: "assistant" },
+            start_anchor: "<|assistant|>",
+            fields: { tool_calls: { content: "json" } },
+          };
+          const eos = [pipe.model.generation_config.eos_token_id].flat()[0];
+          const answer = pipe.tokenizer.encode("Paris", { add_special_tokens: false });
+          const junk = pipe.tokenizer.encode("junk", { add_special_tokens: false });
+          const generate = jest.spyOn(pipe.model, "generate").mockImplementation(async ({ input_ids }) => {
+            const ids = [...input_ids.data, ...[...answer, eos, ...junk].map(BigInt)];
+            return new Tensor("int64", BigInt64Array.from(ids), [1, ids.length]);
+          });
+          const parse = jest.spyOn(pipe.tokenizer, "parse_response");
+          try {
+            const output = await pipe(chat_input, { max_new_tokens: 8 });
+            expect(parse).toHaveBeenCalledTimes(1);
+            const { content } = output[0].generated_text.at(-1);
+            expect(content).toContain("Paris");
+            expect(content).not.toContain("junk");
+          } finally {
+            generate.mockRestore();
+            parse.mockRestore();
+            pipe.tokenizer.response_template = response_template;
+          }
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
         "a response template that can't be loaded is reported once and ignored",
         async () => {
           const original = pipe.tokenizer;

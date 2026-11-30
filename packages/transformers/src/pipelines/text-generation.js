@@ -189,80 +189,70 @@ export class TextGenerationPipeline
             })
         );
 
-        // Response templates often delimit regions with special tokens, so keep them only when parsing.
-        const { response_template } = this.tokenizer;
-        const parse = isChatInput && Boolean(response_template);
-        const skip_special_tokens = !parse;
-        const prompt_length = text_inputs.input_ids.dims.at(-1);
+        const decoded = this.tokenizer.batch_decode(outputTokenIds, {
+            skip_special_tokens: true,
+        });
 
-        /** @type {Tensor|bigint[][]} */
-        let sequences = outputTokenIds;
-        if (parse) {
-            // In a batch, rows that finish early keep generating until the longest row is done. Cut each row after its
-            // first EOS token so that run-on text doesn't end up in the parsed message.
-            const eos = [
-                this.model._prepare_generation_config(generation_kwargs.generation_config, {
-                    ...this._default_generation_config,
-                    ...generation_kwargs,
-                }).eos_token_id,
-            ]
-                .flat()
-                .filter((id) => id != null)
-                .map((id) => BigInt(id));
-            sequences = /** @type {bigint[][]} */ (outputTokenIds.tolist()).map((row) => {
-                const end = row.findIndex((id, j) => j >= prompt_length && eos.includes(BigInt(id)));
-                return end === -1 ? row : row.slice(0, end + 1);
-            });
-        }
-        const decode_options = { skip_special_tokens, ...(parse ? { clean_up_tokenization_spaces: false } : {}) };
-        const decoded = this.tokenizer.batch_decode(sequences, decode_options);
-
-        let prompts;
+        let promptLengths;
         if (!return_full_text && text_inputs.input_ids.dims.at(-1) > 0) {
-            prompts = this.tokenizer.batch_decode(text_inputs.input_ids, decode_options);
+            promptLengths = this.tokenizer
+                .batch_decode(text_inputs.input_ids, {
+                    skip_special_tokens: true,
+                })
+                .map((x) => x.length);
         }
+
+        // Response templates often delimit regions with special tokens, so parse the token IDs with them kept.
+        const parse = isChatInput && Boolean(this.tokenizer.response_template);
+        const rows = parse ? /** @type {bigint[][]} */ (outputTokenIds.tolist()) : [];
+        const prompt_length = text_inputs.input_ids.dims.at(-1);
+        const eos = parse
+            ? [
+                  this.model._prepare_generation_config(generation_kwargs.generation_config, {
+                      ...this._default_generation_config,
+                      ...generation_kwargs,
+                  }).eos_token_id,
+              ].flat()
+            : [];
 
         /** @type {TextGenerationOutput[]} */
         const toReturn = Array.from({ length: texts.length }, (_) => []);
         for (let i = 0; i < decoded.length; ++i) {
             const textIndex = Math.floor((i / outputTokenIds.dims[0]) * texts.length);
 
-            if (prompts) {
+            if (promptLengths) {
                 // Trim the decoded text to only include the generated part
-                decoded[i] = decoded[i].slice(prompts[textIndex].length);
+                decoded[i] = decoded[i].slice(promptLengths[textIndex]);
             }
-            /** @type {string|Chat} */
-            let generated_text = decoded[i];
-            if (isChatInput) {
-                // Chat templates often pre-write part of the assistant message (e.g. an opening <think> tag),
-                // so the parser needs to see the prompt as `prefix`.
-                let message;
-                if (parse) {
-                    try {
-                        message = this.tokenizer.parse_response(decoded[i], {
-                            prefix: prompts?.[textIndex] ?? '',
-                            tools,
-                        });
-                    } catch (error) {
-                        // Don't lose the generation when the model writes something the template can't parse
-                        // (e.g. a truncated or malformed tool call). `tokenizer.parse_response` still throws.
-                        logger.warn(`Could not parse the generated message; returning it as plain content. ${error}`);
-                        // Decode like the no-template path: full sequence minus the decoded prompt.
-                        const row = /** @type {bigint[][]} */ (sequences)[i];
-                        const plain = (ids) => this.tokenizer.decode(ids, { skip_special_tokens: true });
-                        const prompt_text = prompt_length > 0 ? plain(row.slice(0, prompt_length)) : '';
-                        message = { role: 'assistant', content: plain(row).slice(prompt_text.length) };
-                    }
-                    // Chat templates expect `content` on assistant messages (e.g. ones with only tool calls), so
-                    // the message can be passed back in as history.
+            let message = /** @type {Record<string, any>} */ ({ role: 'assistant', content: decoded[i] });
+            if (parse) {
+                // In a batch, rows that finish early keep generating until the longest row is done, so cut after the first EOS.
+                const end = rows[i].findIndex((id, j) => j >= prompt_length && eos.includes(Number(id)));
+                const row = rows[i].slice(0, end === -1 ? undefined : end + 1);
+                const options = { skip_special_tokens: false, clean_up_tokenization_spaces: false };
+                // Chat templates often pre-write part of the assistant message (e.g. an opening <think> tag).
+                const prefix = this.tokenizer.decode(row.slice(0, prompt_length), options);
+                try {
+                    message = this.tokenizer.parse_response(this.tokenizer.decode(row, options).slice(prefix.length), {
+                        prefix,
+                        tools,
+                    });
+                    // Chat templates expect `content` on assistant messages, so the message can be passed back as history.
                     message.content ??= '';
                     message.role ??= 'assistant';
-                } else {
-                    message = { role: 'assistant', content: decoded[i] };
+                } catch (error) {
+                    // The model wrote something the template can't parse (e.g. a truncated tool call), so return the
+                    // no-template output, cut at EOS like the parsed path.
+                    logger.warn(`Could not parse the generated message; returning it as plain content. ${error}`);
+                    const plain = this.tokenizer.decode(row, { skip_special_tokens: true });
+                    message.content = plain.slice(promptLengths?.[textIndex]);
                 }
-                generated_text = /** @type {Chat} */ ([.../** @type {Chat[]} */ (texts)[textIndex], message]);
             }
-            toReturn[textIndex].push(/** @type {TextGenerationSingle} */ ({ generated_text }));
+            toReturn[textIndex].push(
+                /** @type {TextGenerationSingle} */ ({
+                    generated_text: isChatInput ? [.../** @type {Chat[]} */ (texts)[textIndex], message] : decoded[i],
+                }),
+            );
         }
         return !isBatched && toReturn.length === 1 ? toReturn[0] : toReturn;
     }
