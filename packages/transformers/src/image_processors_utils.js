@@ -180,8 +180,9 @@ export function post_process_semantic_segmentation(outputs, target_sizes = null)
 
         const segmentation = new Tensor('int32', new Int32Array(height * width), [height, width]);
 
-        // Buffer to store current largest value
-        const buffer = data[0].data;
+        // Buffer to store current largest value.
+        // NOTE: We copy it, since `data` is a view of the model's logits when no resizing took place.
+        const buffer = data[0].data.slice();
         const segmentation_data = segmentation.data;
         for (let j = 1; j < data.dims[0]; ++j) {
             const row = data[j].data;
