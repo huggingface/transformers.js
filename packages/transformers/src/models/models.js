@@ -164,6 +164,7 @@ export * from './sam/modeling_sam.js';
 export * from './sam2/modeling_sam2.js';
 export * from './sapiens/modeling_sapiens.js';
 export * from './segformer/modeling_segformer.js';
+export * from './sensevoice/modeling_sensevoice.js';
 export * from './siglip/modeling_siglip.js';
 export * from './smollm3/modeling_smollm3.js';
 export * from './smolvlm/modeling_smolvlm.js';
