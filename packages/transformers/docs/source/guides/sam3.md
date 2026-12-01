@@ -1,6 +1,6 @@
 # Segment objects from a text prompt with SAM 3
 
-Give SAM 3 an image and a short text prompt such as `"cat"` to get a separate mask for every matching object.
+Give SAM 3 an image and one short phrase such as `"cat"` to get a separate mask for every matching object. To search the same image for several concepts, run one prompt per concept.
 
 ```javascript
 import { AutoProcessor, Sam3Model, load_image } from "@huggingface/transformers";
