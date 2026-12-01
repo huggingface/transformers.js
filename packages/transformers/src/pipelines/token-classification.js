@@ -142,23 +142,26 @@ export class TokenClassificationPipeline
             const batch = logits[i];
 
             const tokens = [];
-            /** @type {Set<number>} Positions in `tokens` that follow a dropped (ignored) token. */
-            const breaks = new Set();
+            /** @type {Set<number>|null} Positions in `tokens` that follow a dropped (ignored) token. Only used by `simple`. */
+            const breaks = aggregation_strategy === 'simple' ? new Set() : null;
             for (let j = 0; j < batch.dims[0]; ++j) {
                 const tokenData = batch[j];
                 const topScoreIndex = max(tokenData.data)[1];
 
                 const entity = id2label ? id2label[topScoreIndex] : `LABEL_${topScoreIndex}`;
-                if (ignore_labels.includes(entity)) {
+                const ignored = ignore_labels.includes(entity);
+                if (ignored && !breaks) continue;
+
+                // TODO add option to keep special tokens?
+                const word = this.tokenizer.decode([ids[j]], { skip_special_tokens: true });
+                if (word === '') continue; // Was a special token: neither returned nor a break.
+
+                if (ignored) {
                     // The ignored token is not returned, but it still separates the tokens
                     // around it, so they must not be grouped into a single entity.
                     breaks.add(tokens.length);
                     continue;
                 }
-
-                // TODO add option to keep special tokens?
-                const word = this.tokenizer.decode([ids[j]], { skip_special_tokens: true });
-                if (word === '') continue; // Was a special token.
 
                 const scores = softmax(tokenData.data);
                 tokens.push({
@@ -170,9 +173,7 @@ export class TokenClassificationPipeline
                 });
             }
 
-            toReturn.push(
-                aggregation_strategy === 'simple' ? groupEntities(tokens, ids, this.tokenizer, breaks) : tokens,
-            );
+            toReturn.push(breaks ? groupEntities(tokens, ids, this.tokenizer, breaks) : tokens);
         }
         return isBatched ? toReturn : toReturn[0];
     }

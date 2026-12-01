@@ -270,6 +270,17 @@ export default () => {
         MAX_TEST_EXECUTION_TIME,
       );
 
+      it(
+        "aggregation_strategy='simple' keeps a span across an interior special token predicted as O",
+        async () => {
+          // Raw predictions: 1:O 3:I-PER [SEP]:O 3:I-PER
+          const output = await pipe("1 3 [SEP] 3", { aggregation_strategy: "simple" });
+          const target = [{ entity_group: "PER", score: 0.5118127, word: "3 3" }];
+          expect(output).toBeCloseToNested(target, 5);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
       afterAll(async () => {
         await pipe?.dispose();
       }, MAX_MODEL_DISPOSE_TIME);
