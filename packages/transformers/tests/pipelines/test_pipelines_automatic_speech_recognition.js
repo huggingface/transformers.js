@@ -158,6 +158,33 @@ export default () => {
           },
           MAX_TEST_EXECUTION_TIME,
         );
+        describe.each([1, 2])("word timestamps with %i beam(s)", (num_beams) => {
+          const silenceSeconds = 1;
+          let originalStart;
+          let paddedStart;
+
+          beforeAll(async () => {
+            const silenceSamples = silenceSeconds * pipe.processor.feature_extractor.config.sampling_rate;
+            const paddedAudio = new Float32Array(audio.length + silenceSamples);
+            paddedAudio.set(audio, silenceSamples);
+            const options = { return_timestamps: "word", language: "en", task: "transcribe", num_beams };
+            const original = await pipe(audio, options);
+            const padded = await pipe(paddedAudio, options);
+            const firstWord = original.chunks[0];
+            const paddedFirstWord = padded.chunks[0];
+            expect(firstWord.text.trim()).toBe("I");
+            expect(paddedFirstWord.text.trim()).toBe("I");
+            originalStart = firstWord.timestamp[0];
+            paddedStart = paddedFirstWord.timestamp[0];
+            expect(Number.isFinite(originalStart)).toBe(true);
+            expect(Number.isFinite(paddedStart)).toBe(true);
+          }, MAX_TEST_EXECUTION_TIME);
+
+          // See #1809: the first word currently starts at zero even with leading silence.
+          it.failing("moves the first word's start when silence is added", () => {
+            expect(paddedStart - originalStart).toBeCloseTo(silenceSeconds, 1);
+          });
+        });
         it(
           "translate",
           async () => {
