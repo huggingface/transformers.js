@@ -1,6 +1,6 @@
 {
   "name": "@huggingface/transformers",
-  "version": "4.3.1",
+  "version": "4.4.0-next.1",
   "description": "State-of-the-art Machine Learning for the web. Run 🤗 Transformers directly in your browser, with no need for a server!",
   "main": "./dist/transformers.node.cjs",
   "types": "./types/transformers.d.ts",
@@ -24,7 +24,7 @@
   "scripts": {
     "format": "prettier --write . --ignore-path ../../.prettierignore",
     "format:check": "prettier --check . --ignore-path ../../.prettierignore",
-    "typegen": "tsc --build",
+    "typegen": "tsc --build --force",
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs && pnpm typegen",
     "test": "node --experimental-vm-modules --expose-gc node_modules/jest/bin/jest.js --verbose --logHeapUsage",
@@ -57,8 +57,8 @@
   "dependencies": {
     "@huggingface/jinja": "^0.5.10",
     "@huggingface/tokenizers": "^0.2.0",
-    "onnxruntime-node": "1.30.0",
-    "onnxruntime-web": "1.31.0-dev.20260914-8d85527a0",
+    "onnxruntime-node": "1.31.1",
+    "onnxruntime-web": "1.31.1",
     "sharp": "^0.35.4"
   },
   "devDependencies": {

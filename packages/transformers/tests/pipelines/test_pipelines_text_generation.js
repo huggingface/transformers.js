@@ -1,4 +1,4 @@
-import { pipeline, TextGenerationPipeline, DynamicCache } from "../../src/transformers.js";
+import { pipeline, TextGenerationPipeline, DynamicCache, Tensor } from "../../src/transformers.js";
 import { jest } from "@jest/globals";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
@@ -121,6 +121,146 @@ export default () => {
         },
         MAX_TEST_EXECUTION_TIME,
       );
+
+      describe("response templates", () => {
+        // This model's chat prompt ends with "[/INST]" (Llama 2 style)
+        const template = (fields) => ({ defaults: { role: "assistant" }, start_anchor: "[/INST]", fields });
+        const ids = (text) => pipe.tokenizer.encode(text, { add_special_tokens: false });
+        /** @type {number} */
+        let eos;
+        beforeAll(() => {
+          eos = [pipe.model.generation_config.eos_token_id].flat()[0];
+        });
+
+        /** Run `fn` with tokenizer attributes (e.g. `response_template`) temporarily overridden. */
+        const with_tokenizer = async (overrides, fn) => {
+          const original = Object.fromEntries(Object.keys(overrides).map((key) => [key, pipe.tokenizer[key]]));
+          Object.assign(pipe.tokenizer, overrides);
+          try {
+            return await fn();
+          } finally {
+            Object.assign(pipe.tokenizer, original);
+          }
+        };
+        /** Make `generate` return each prompt followed by the given token ids, one suffix per row. */
+        const mock_generate = (...suffixes) =>
+          jest.spyOn(pipe.model, "generate").mockImplementation(async ({ input_ids }) => {
+            const rows = input_ids.tolist().map((row, i) => [...row, ...suffixes[i].map(BigInt)]);
+            return new Tensor("int64", BigInt64Array.from(rows.flat()), [rows.length, rows[0].length]);
+          });
+        afterEach(() => jest.restoreAllMocks());
+
+        it(
+          "plain text input is never parsed",
+          async () => {
+            const parse = jest.spyOn(pipe.tokenizer, "parse_response");
+            await with_tokenizer({ response_template: template({ content: {} }) }, async () => {
+              expect(await pipe(text_input, { max_new_tokens: 3, return_full_text: false })).toEqual(new_text_target);
+            });
+            expect(parse).not.toHaveBeenCalled();
+          },
+          MAX_TEST_EXECUTION_TIME,
+        );
+
+        it(
+          "chat input is parsed with the response template, using the prompt as prefix",
+          async () => {
+            // When the chat template pre-writes the start of the assistant message (here, an
+            // opening <think> block), the pipeline must pass the prompt to `parse_response` as
+            // `prefix` so that generated text is correctly routed into the prefilled region.
+            const chat_template = "{% for message in messages %}" + "{{ '<|im_start|>' + message['role'] + '\n' + (message['content'] | default('')) + '<|im_end|>' + '\n' }}" + "{% endfor %}" + "{% if add_generation_prompt %}{{ '<|im_start|>assistant\n<think>\n' }}{% endif %}";
+            const response_template = {
+              defaults: { role: "assistant" },
+              start_anchor: "<|im_start|>assistant\n",
+              fields: {
+                reasoning_content: { open: "<think>", close: "</think>", content: "text" },
+                content: { close: "<|im_end|>", content: "text" },
+              },
+            };
+            const tools = [{ type: "function", function: { name: "set_alarm", parameters: { type: "object", properties: { hour: { type: "integer" } } } } }];
+            const parse = jest.spyOn(pipe.tokenizer, "parse_response");
+            await with_tokenizer({ chat_template, response_template }, async () => {
+              const output = await pipe(chat_input, { max_new_tokens: 3, tools });
+              const message = output[0].generated_text.at(-1);
+              // The tiny model never emits </think>, so everything it generates stays inside the
+              // reasoning region opened by the chat template in the prompt.
+              expect(message.role).toBe("assistant");
+              // `content` is always set, so the message can be passed back in as history.
+              expect(message.content).toBe("");
+              expect(message.reasoning_content.length).toBeGreaterThan(0);
+              expect(parse.mock.calls.at(-1)[1].tools).toBe(tools);
+
+              // Parsed assistant messages without content remain valid chat history.
+              await expect(pipe(output[0].generated_text, { max_new_tokens: 1, tools })).resolves.toBeDefined();
+            });
+          },
+          MAX_TEST_EXECUTION_TIME,
+        );
+
+        it.each(["decoder", "list"])(
+          "cuts each batched chat row after its first EOS token, using EOS from the %s model config",
+          async (location) => {
+            // In a batch, rows that finish early keep generating; that run-on text must not reach the parser.
+            const { config, configs } = pipe.model;
+            const generation_config = configs.generation_config;
+            mock_generate([...ids("Paris"), eos, ...ids("Rome")], [...ids("Paris"), ...ids("Rome"), eos]);
+            try {
+              // A list must honour every id, not just the first
+              pipe.model.config = { ...config, eos_token_id: location === "list" ? [eos + 1, eos] : undefined };
+              if (location === "decoder") pipe.model.config.decoder = { eos_token_id: eos };
+              configs.generation_config = null;
+              const response_template = template({ content: { close: pipe.tokenizer.decode([eos]) } });
+              const output = await with_tokenizer({ response_template }, () => pipe([chat_input, chat_input], { max_new_tokens: 8 }));
+              expect(output.map((o) => o[0].generated_text.at(-1).content)).toEqual(["Paris", "Paris Rome"]);
+            } finally {
+              pipe.model.config = config;
+              configs.generation_config = generation_config;
+            }
+          },
+          MAX_TEST_EXECUTION_TIME,
+        );
+
+        it(
+          "chat output the template can't parse is returned as plain content, cut after the first EOS token",
+          async () => {
+            // Plain text is never valid JSON
+            const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+            await with_tokenizer({ response_template: template({ tool_calls: { content: "json" } }) }, async () => {
+              // Without a template, chat output is returned as decoded text
+              expect(await pipe(chat_input, { max_new_tokens: 3 })).toEqual(chat_target);
+              mock_generate([...ids("Paris"), eos, ...ids("Rome")]);
+              expect((await pipe(chat_input, { max_new_tokens: 8 }))[0].generated_text.at(-1).content).toBe(" Paris");
+            });
+            expect(warn).toHaveBeenCalledTimes(2);
+            expect(String(warn.mock.calls[0][0])).toContain("Could not parse the generated message");
+          },
+          MAX_TEST_EXECUTION_TIME,
+        );
+
+        it(
+          "a response template that can't be loaded is reported once and ignored",
+          async () => {
+            const original = pipe.tokenizer;
+            const response_template = template({ reasoning_content: { open_pattern: "(unclosed", close: "</think>" }, content: {} });
+            const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+            try {
+              pipe.tokenizer = new original.constructor(original._tokenizerJSON, { ...original.config, response_template });
+              expect(pipe.tokenizer.response_template).toBeNull();
+              expect(warn).toHaveBeenCalledTimes(1);
+              expect(String(warn.mock.calls[0][0])).toContain("response_template is invalid");
+              expect(String(warn.mock.calls[0][0])).toContain("open_pattern");
+
+              const parse = jest.spyOn(pipe.tokenizer, "parse_response");
+              expect(await pipe(chat_input, { max_new_tokens: 3 })).toEqual(chat_target);
+              expect(parse).not.toHaveBeenCalled();
+              expect(warn).toHaveBeenCalledTimes(1);
+            } finally {
+              pipe.tokenizer = original;
+            }
+          },
+          MAX_TEST_EXECUTION_TIME,
+        );
+      });
     });
 
     // TODO: Fix batch_size>1
