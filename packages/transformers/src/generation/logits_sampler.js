@@ -158,12 +158,20 @@ class MultinomialSampler extends LogitsSampler {
      * @returns {Promise<[bigint, number][]>}
      */
     async sample(logits) {
+        const scores = /** @type {Float32Array} */ (logits.data);
+        if (!scores.some((score) => score > -Infinity)) {
+            throw new Error(
+                'No tokens left to sample from: every score is -Infinity. ' +
+                    'This can happen if a logits processor masks all tokens.',
+            );
+        }
+
         let k = logits.dims.at(-1); // defaults to vocab size
         if (this.warpers) {
             // Filter a copy of the scores, and sample from all tokens that are left. The number
             // of candidates is not capped at `top_k` here, since top-k keeps tokens that are tied
             // with the last one.
-            const data = /** @type {Float32Array} */ (logits.data).slice();
+            const data = scores.slice();
             let warped = new Tensor('float32', data, [1, data.length]);
             for (const warper of this.warpers) {
                 warped = warper([], warped);

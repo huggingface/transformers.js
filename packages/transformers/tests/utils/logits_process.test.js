@@ -231,7 +231,7 @@ describe("Logits Processors", () => {
       );
 
       it(
-        "a top_p that filters nothing does not change the sampled tokens",
+        "sampling without top_p gives the same tokens as before",
         async () => {
           const generate = async (options) => {
             random.seed(0);
@@ -239,7 +239,30 @@ describe("Logits Processors", () => {
             const output = await pipe.model.generate({ input_ids, max_new_tokens: 10, do_sample: true, ...options });
             return Array.from(output.data, Number);
           };
-          expect(await generate({ top_k: 50, top_p: 1 - 1e-9 })).toEqual(await generate({ top_k: 50 }));
+
+          // Generated on `main`, before `top_p` was applied.
+          const expected = [1, 22172, 28500, 26977, 11952, 26685, 20514, 9385, 16597, 24682, 10448, 28066];
+          expect(await generate({ top_k: 50, top_p: 1 })).toEqual(expected);
+          expect(await generate({ top_k: 50 })).toEqual(expected);
+
+          // A `top_p` that filters nothing does not change the result either.
+          expect(await generate({ top_k: 50, top_p: 1 - 1e-9 })).toEqual(expected);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
+        "throws if the logits processors leave no token to sample from",
+        async () => {
+          class MaskAll extends LogitsProcessor {
+            _call(input_ids, logits) {
+              logits.data.fill(-Infinity);
+              return logits;
+            }
+          }
+          for (const options of [{ top_k: 50 }, { top_k: 50, top_p: 0.9 }, { top_k: 0, top_p: 0.9 }]) {
+            await expect(sampled_tokens(new MaskAll(), options, 3)).rejects.toThrow("No tokens left to sample from");
+          }
         },
         MAX_TEST_EXECUTION_TIME,
       );
@@ -304,10 +327,34 @@ describe("Logits Processors", () => {
       });
 
       it("keeps only as many tokens with the same score as needed", () => {
-        const logits = new Tensor("float32", [0.7, 0.1, 0.1, 0.1].map(Math.log), [1, 4]);
+        // One of the three tied tokens is needed to reach 0.75. The one with the lowest token id is kept.
+        const logits = new Tensor("float32", [0.1, 0.7, 0.1, 0.1].map(Math.log), [1, 4]);
         const output = new TopPLogitsWarper(0.75)([[0n]], logits);
-        expect(output.data[0]).not.toEqual(-Infinity);
-        expect(output.data.filter((x) => x !== -Infinity).length).toEqual(2);
+        expect(Array.from(output.data, (x) => x !== -Infinity)).toEqual([true, true, false, false]);
+
+        // Two of them are needed to reach 0.85.
+        const logits2 = new Tensor("float32", [0.1, 0.7, 0.1, 0.1].map(Math.log), [1, 4]);
+        const output2 = new TopPLogitsWarper(0.85)([[0n]], logits2);
+        expect(Array.from(output2.data, (x) => x !== -Infinity)).toEqual([true, true, true, false]);
+      });
+
+      it("does nothing for top_p = 1", () => {
+        // The last token has a probability of about 4e-18, so the others already add up to 1 in floating point.
+        const scores = [0, -1, -40, -Infinity];
+        const output = new TopPLogitsWarper(1)([[0n]], new Tensor("float32", scores, [1, 4]));
+        expect(Array.from(output.data)).toEqual(scores);
+
+        // Just below 1, the tail is removed.
+        const output2 = new TopPLogitsWarper(1 - 1e-9)([[0n]], new Tensor("float32", scores, [1, 4]));
+        expect(Array.from(output2.data)).toEqual([0, -1, -Infinity, -Infinity]);
+      });
+
+      it("leaves scores that are already -Infinity masked, also with a finite filter_value", () => {
+        const logits = make_logits();
+        logits.data[1] = -Infinity; // the remaining probabilities are 1/6, 2/6 and 3/6
+        const [, , c, d] = make_logits().data;
+        const output = new TopPLogitsWarper(0.6, { filter_value: -100 })(INPUT_IDS, logits);
+        expect(Array.from(output.data.subarray(0, 4))).toEqual([-100, -Infinity, c, d]);
       });
 
       it("ignores tokens that are already filtered", () => {
@@ -329,11 +376,26 @@ describe("Logits Processors", () => {
         expect(Array.from(output.data, (x) => x !== -Infinity)).toEqual([true, true, true, true]);
       });
 
-      it("keeps everything if top_k is larger than the vocabulary", () => {
-        expect(kept(new TopKLogitsWarper(10))).toEqual([
-          [true, true, true, true],
-          [true, true, true, true],
-        ]);
+      it("does nothing if top_k is not smaller than the vocabulary", () => {
+        for (const top_k of [4, 10]) {
+          const output = new TopKLogitsWarper(top_k, { filter_value: -100 })(INPUT_IDS, make_logits());
+          expect(Array.from(output.data)).toEqual(Array.from(make_logits().data));
+        }
+      });
+
+      it("leaves scores that are already -Infinity masked, also with a finite filter_value", () => {
+        const [a, , c, d] = make_logits().data;
+
+        const logits = make_logits();
+        logits.data[1] = -Infinity;
+        const output = new TopKLogitsWarper(2, { filter_value: -100 })(INPUT_IDS, logits);
+        expect(Array.from(output.data.subarray(0, 4))).toEqual([-100, -Infinity, c, d]);
+
+        // Fewer tokens are left than top_k: nothing changes.
+        const logits2 = make_logits();
+        logits2.data[1] = logits2.data[2] = -Infinity;
+        const output2 = new TopKLogitsWarper(3, { filter_value: -100 })(INPUT_IDS, logits2);
+        expect(Array.from(output2.data.subarray(0, 4))).toEqual([a, -Infinity, -Infinity, d]);
       });
 
       it("can be combined with top_p", () => {

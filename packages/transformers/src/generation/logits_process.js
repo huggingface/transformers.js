@@ -762,6 +762,7 @@ export class TopPLogitsWarper extends LogitsWarper {
      * probabilities that add up to `top_p` or higher are kept for generation.
      * @param {Object} options Additional options for the top-p sampling.
      * @param {number} [options.filter_value=-Infinity] All filtered values will be set to this float value.
+     * Scores that are already `-Infinity` are left as they are.
      * @param {number} [options.min_tokens_to_keep=1] Minimum number of tokens that cannot be filtered.
      */
     constructor(top_p, { filter_value = -Infinity, min_tokens_to_keep = 1 } = {}) {
@@ -785,6 +786,9 @@ export class TopPLogitsWarper extends LogitsWarper {
      * @returns {Tensor} The processed logits.
      */
     _call(input_ids, logits) {
+        // The whole distribution is kept
+        if (this.top_p >= 1.0) return logits;
+
         for (let i = 0; i < logits.dims[0]; ++i) {
             const batch_logits_data = /** @type {Float32Array} */ (logits[i].data);
 
@@ -803,9 +807,11 @@ export class TopPLogitsWarper extends LogitsWarper {
             });
             if (cutoff === -Infinity) continue; // nothing left to filter
 
-            // Of the tokens with the same score as the last one, only as many as needed are kept.
+            // Of the tokens with the same score as the last one, only as many as needed are kept
+            // (those with the lowest token ids). Scores that are already `-Infinity` stay masked.
             for (let j = 0; j < batch_logits_data.length; ++j) {
                 const score = batch_logits_data[j];
+                if (score === -Infinity) continue;
                 if (score < cutoff || (score === cutoff && --ties < 0)) {
                     batch_logits_data[j] = this.filter_value;
                 }
@@ -825,6 +831,7 @@ export class TopKLogitsWarper extends LogitsWarper {
      * @param {number} top_k If set to > 0, only the top `top_k` tokens are kept for generation.
      * @param {Object} options Additional options for the top-k sampling.
      * @param {number} [options.filter_value=-Infinity] All filtered values will be set to this float value.
+     * Scores that are already `-Infinity` are left as they are.
      * @param {number} [options.min_tokens_to_keep=1] Minimum number of tokens that cannot be filtered.
      */
     constructor(top_k, { filter_value = -Infinity, min_tokens_to_keep = 1 } = {}) {
@@ -844,14 +851,19 @@ export class TopKLogitsWarper extends LogitsWarper {
      * @returns {Tensor} The processed logits.
      */
     _call(input_ids, logits) {
+        // No token can be removed
+        if (this.top_k >= logits.dims.at(-1)) return logits;
+
         for (let i = 0; i < logits.dims[0]; ++i) {
             const batch_logits_data = /** @type {Float32Array} */ (logits[i].data);
 
             // The `top_k`-th highest score. Tokens with the same score are kept as well.
             const [cutoff] = find_cutoff(batch_logits_data, (_, count) => count === this.top_k);
 
+            // Scores that are already `-Infinity` stay masked.
             for (let j = 0; j < batch_logits_data.length; ++j) {
-                if (batch_logits_data[j] < cutoff) {
+                const score = batch_logits_data[j];
+                if (score < cutoff && score !== -Infinity) {
                     batch_logits_data[j] = this.filter_value;
                 }
             }
