@@ -1,6 +1,5 @@
-import { createInferenceSession, runInferenceSession, isONNXProxy } from '../backends/onnx.js';
+import { createInferenceSession, runInferenceSession, isONNXProxy, AUX_SESSION_OPTIONS } from '../backends/onnx.js';
 import { Tensor } from '../utils/tensor.js';
-import { env, apis } from '../env.js';
 
 /**
  * Asynchronously creates a wrapper function for running an ONNX inference session.
@@ -37,12 +36,12 @@ export class TensorOpRegistry {
     /**
      * Options for the auxiliary operator sessions. These graphs are tiny and run
      * as part of a larger model pipeline, so they default to the WASM execution
-     * provider in the official web runtime instead of letting ORT pick its own
-     * default (which may probe a GPU adapter even when the main model is pinned
-     * to WASM). The default only applies when the bundled onnxruntime-web backend
-     * populated `env.backends.onnx` (module load order guarantees the backend runs
-     * before this class evaluates); custom injected runtimes keep the previous
-     * empty options, same as native.
+     * provider when the ONNX backend made its built-in Web selection (bundled
+     * onnxruntime-web), instead of letting ORT pick its own default (which may
+     * probe a GPU adapter even when the main model is pinned to WASM). Runtimes
+     * that inject their own ONNX object and native keep empty options, whatever
+     * `env.backends.onnx` looks like; see `AUX_SESSION_OPTIONS` in
+     * backends/onnx.js, which this default mirrors at module load.
      *
      * Read when each operator session is created (lazily, on first use of the
      * operator), so setting it after a pipeline has already run an operator only
@@ -50,10 +49,7 @@ export class TensorOpRegistry {
      *
      * @type {import('onnxruntime-common').InferenceSession.SessionOptions}
      */
-    static session_options =
-        apis.IS_WEB_ENV && env.backends.onnx?.wasm !== undefined
-            ? { executionProviders: ['wasm'] }
-            : {};
+    static session_options = { ...AUX_SESSION_OPTIONS };
 
     static get nearest_interpolate_4d() {
         if (!this._nearest_interpolate_4d) {
