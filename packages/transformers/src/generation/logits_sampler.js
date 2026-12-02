@@ -141,13 +141,11 @@ class MultinomialSampler extends LogitsSampler {
          */
         this.warpers = null;
 
-        const { top_k, top_p, num_beams } = generation_config;
+        const { top_k, top_p } = generation_config;
         if ((top_p ?? 1.0) < 1.0) {
-            // Beam sampling needs at least two candidates per beam
-            const min_tokens_to_keep = num_beams > 1 ? 2 : 1;
-            this.warpers = [new TopPLogitsWarper(top_p, { min_tokens_to_keep })];
+            this.warpers = [new TopPLogitsWarper(top_p)];
             if ((top_k ?? 0) > 0) {
-                this.warpers.unshift(new TopKLogitsWarper(top_k, { min_tokens_to_keep }));
+                this.warpers.unshift(new TopKLogitsWarper(top_k));
             }
         }
     }
@@ -161,7 +159,7 @@ class MultinomialSampler extends LogitsSampler {
         const scores = /** @type {Float32Array} */ (logits.data);
         if (!scores.some((score) => score > -Infinity)) {
             throw new Error(
-                'No tokens left to sample from: every score is -Infinity. ' +
+                'No eligible scores remain to sample from. ' +
                     'This can happen if a logits processor masks all tokens.',
             );
         }

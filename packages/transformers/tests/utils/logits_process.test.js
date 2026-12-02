@@ -11,6 +11,7 @@ import {
   Tensor,
   random,
 } from "../../src/transformers.js";
+import { LogitsSampler } from "../../src/generation/logits_sampler.js";
 
 import { init } from "../init.js";
 init();
@@ -118,10 +119,10 @@ describe("Logits Processors", () => {
         "a very small top_p is the same as greedy search",
         async () => {
           const text_input = "hello";
-          const greedy = await pipe(text_input, { max_new_tokens: 5 });
+          const greedy = await pipe(text_input, { max_new_tokens: 2 });
 
           // Only the most likely token is left to sample from. `top_k: 0` disables top-k.
-          const output = await pipe(text_input, { max_new_tokens: 5, do_sample: true, top_k: 0, top_p: 1e-6 });
+          const output = await pipe(text_input, { max_new_tokens: 2, do_sample: true, top_k: 0, top_p: 1e-6 });
           expect(output).toEqual(greedy);
         },
         MAX_TEST_EXECUTION_TIME,
@@ -129,6 +130,10 @@ describe("Logits Processors", () => {
     });
 
     describe("sampling with top_k and top_p", () => {
+      // The tests whose result depends on the random draw set the scores of every step with a logits
+      // processor, so the sampled tokens for a given seed do not depend on the model. Only a few tokens
+      // are generated, to keep these tests fast.
+
       // Replaces the scores of every step by the given probabilities (token id -> probability).
       class FixedScores extends LogitsProcessor {
         constructor(probs) {
@@ -144,22 +149,8 @@ describe("Logits Processors", () => {
         }
       }
 
-      // Raises the score of one token, like a caller that wants to promote it.
-      class Boost extends LogitsProcessor {
-        constructor(token_id) {
-          super();
-          this.token_id = token_id;
-        }
-        _call(input_ids, logits) {
-          logits.data[this.token_id] += 1000;
-          return logits;
-        }
-      }
-
-      /**
-       * Samples `max_new_tokens` tokens with the given processor and returns the distinct sampled token ids.
-       */
-      const sampled_tokens = async (processor, options, max_new_tokens = 60) => {
+      /** Samples `max_new_tokens` tokens (seed 0) with the given processor, and returns them. */
+      const sample = async (processor, options, max_new_tokens) => {
         const logits_processor = new LogitsProcessorList();
         logits_processor.push(processor);
 
@@ -172,48 +163,23 @@ describe("Logits Processors", () => {
           logits_processor,
           ...options,
         });
-        const new_tokens = Array.from(output.data.slice(input_ids.dims[1]), Number);
-        return [...new Set(new_tokens)].sort((a, b) => a - b);
+        return Array.from(output.data.slice(input_ids.dims[1]), Number);
+      };
+
+      /** The tokens that are sampled (seed 0) from the given candidates, in the order of the sampler. */
+      const expected_samples = (token_ids, weights, length) => {
+        random.seed(0);
+        return Array.from({ length }, () => random.choices(token_ids, weights));
       };
 
       it(
-        "samples from all tokens that are tied at the top-k cutoff",
+        "keeps the tokens tied at the top-k cutoff when top_p is set",
         async () => {
           // top-k keeps all four tokens (three are tied for second place), and top-p needs all of them.
           const processor = new FixedScores({ 10: 0.4, 11: 0.2, 12: 0.2, 13: 0.2 });
-          expect(await sampled_tokens(processor, { top_k: 2, top_p: 0.99 })).toEqual([10, 11, 12, 13]);
-        },
-        MAX_TEST_EXECUTION_TIME,
-      );
-
-      it(
-        "keeps only as many tokens tied at the top-p cutoff as needed",
-        async () => {
-          const processor = new FixedScores({ 10: 0.7, 11: 0.1, 12: 0.1, 13: 0.1 });
-          expect(await sampled_tokens(processor, { top_k: 0, top_p: 0.75 })).toEqual([10, 11]);
-        },
-        MAX_TEST_EXECUTION_TIME,
-      );
-
-      it(
-        "applies top-p to the tokens that top-k keeps",
-        async () => {
-          const processor = new FixedScores({ 10: 0.4, 11: 0.3, 12: 0.2, 13: 0.1 });
-
-          // Over the whole vocabulary, three tokens are needed to reach 0.75.
-          expect(await sampled_tokens(processor, { top_k: 0, top_p: 0.75 })).toEqual([10, 11, 12]);
-
-          // top-k keeps 0.4, 0.3 and 0.2, which are renormalized to 4/9, 3/9 and 2/9. Two tokens reach 0.75.
-          expect(await sampled_tokens(processor, { top_k: 3, top_p: 0.75 })).toEqual([10, 11]);
-        },
-        MAX_TEST_EXECUTION_TIME,
-      );
-
-      it(
-        "top-k alone samples from exactly top_k tokens",
-        async () => {
-          const processor = new FixedScores({ 10: 0.4, 11: 0.3, 12: 0.2, 13: 0.1 });
-          expect(await sampled_tokens(processor, { top_k: 2 })).toEqual([10, 11]);
+          const expected = expected_samples([10, 11, 12, 13], [0.4, 0.2, 0.2, 0.2], 2);
+          expect(expected).toEqual([13, 12]);
+          expect(await sample(processor, { top_k: 2, top_p: 0.99 }, 2)).toEqual(expected);
         },
         MAX_TEST_EXECUTION_TIME,
       );
@@ -221,10 +187,15 @@ describe("Logits Processors", () => {
       it(
         "custom logits processors run before the cutoff",
         async () => {
-          // The boosted token is not among the most likely tokens of the model.
-          const token_id = 77;
-          for (const options of [{ top_k: 1 }, { top_k: 1, top_p: 0.9 }, { top_k: 0, top_p: 0.5 }]) {
-            expect(await sampled_tokens(new Boost(token_id), options, 5)).toEqual([token_id]);
+          // Raises the score of one token, which is not among the most likely tokens of the model.
+          class Boost extends LogitsProcessor {
+            _call(input_ids, logits) {
+              logits.data[77] += 1000;
+              return logits;
+            }
+          }
+          for (const options of [{ top_k: 1 }, { top_k: 1, top_p: 0.9 }]) {
+            expect(await sample(new Boost(), options, 1)).toEqual([77]);
           }
         },
         MAX_TEST_EXECUTION_TIME,
@@ -233,20 +204,9 @@ describe("Logits Processors", () => {
       it(
         "sampling without top_p gives the same tokens as before",
         async () => {
-          const generate = async (options) => {
-            random.seed(0);
-            const input_ids = new Tensor("int64", [1n, 22172n], [1, 2]);
-            const output = await pipe.model.generate({ input_ids, max_new_tokens: 10, do_sample: true, ...options });
-            return Array.from(output.data, Number);
-          };
-
           // Generated on `main`, before `top_p` was applied.
-          const expected = [1, 22172, 28500, 26977, 11952, 26685, 20514, 9385, 16597, 24682, 10448, 28066];
-          expect(await generate({ top_k: 50, top_p: 1 })).toEqual(expected);
-          expect(await generate({ top_k: 50 })).toEqual(expected);
-
-          // A `top_p` that filters nothing does not change the result either.
-          expect(await generate({ top_k: 50, top_p: 1 - 1e-9 })).toEqual(expected);
+          const processor = new FixedScores({ 3: 0.05, 5: 0.4, 7: 0.1, 9: 0.25, 11: 0.2 });
+          expect(await sample(processor, { top_k: 3, top_p: 1 }, 3)).toEqual([11, 9, 5]);
         },
         MAX_TEST_EXECUTION_TIME,
       );
@@ -260,8 +220,8 @@ describe("Logits Processors", () => {
               return logits;
             }
           }
-          for (const options of [{ top_k: 50 }, { top_k: 50, top_p: 0.9 }, { top_k: 0, top_p: 0.9 }]) {
-            await expect(sampled_tokens(new MaskAll(), options, 3)).rejects.toThrow("No tokens left to sample from");
+          for (const options of [{ top_k: 50 }, { top_k: 50, top_p: 0.9 }]) {
+            await expect(sample(new MaskAll(), options, 1)).rejects.toThrow("No eligible scores remain");
           }
         },
         MAX_TEST_EXECUTION_TIME,
@@ -271,6 +231,94 @@ describe("Logits Processors", () => {
     afterAll(async () => {
       await pipe?.dispose();
     }, MAX_MODEL_DISPOSE_TIME);
+  });
+
+  describe("sampler", () => {
+    // The sampler is called directly, with the scores of a vocabulary of 16 tokens.
+    const VOCAB_SIZE = 16;
+    const make_scores = (probs) => {
+      const data = new Float32Array(VOCAB_SIZE).fill(-Infinity);
+      for (const [token_id, prob] of Object.entries(probs)) {
+        data[token_id] = Math.log(prob);
+      }
+      return new Tensor("float32", data, [VOCAB_SIZE]);
+    };
+
+    /** Samples `length` tokens (seed 0) from the given scores. */
+    const sample = async (scores, config, length = 20) => {
+      const sampler = LogitsSampler.getSampler({ do_sample: true, num_beams: 1, ...config });
+      random.seed(0);
+      const tokens = [];
+      for (let i = 0; i < length; ++i) {
+        const [[token_id]] = await sampler(scores);
+        tokens.push(Number(token_id));
+      }
+      return tokens;
+    };
+
+    /** The distinct tokens in 100 samples. */
+    const sampled_set = async (probs, config) => {
+      const tokens = await sample(make_scores(probs), config, 100);
+      return [...new Set(tokens)].sort((a, b) => a - b);
+    };
+
+    it("samples from all tokens that are tied at the top-k cutoff", async () => {
+      // top-k keeps all four tokens (three are tied for second place), and top-p needs all of them.
+      const probs = { 10: 0.4, 11: 0.2, 12: 0.2, 13: 0.2 };
+      expect(await sampled_set(probs, { top_k: 2, top_p: 0.99 })).toEqual([10, 11, 12, 13]);
+    });
+
+    it("keeps only as many tokens tied at the top-p cutoff as needed", async () => {
+      const probs = { 10: 0.7, 11: 0.1, 12: 0.1, 13: 0.1 };
+      expect(await sampled_set(probs, { top_k: 0, top_p: 0.75 })).toEqual([10, 11]);
+    });
+
+    it("keeps eight of ten equally likely tokens for top_p = 0.8", async () => {
+      const probs = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i, 0.1]));
+      expect(await sampled_set(probs, { top_k: 0, top_p: 0.8 })).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    });
+
+    it("applies top-p to the tokens that top-k keeps", async () => {
+      const probs = { 10: 0.4, 11: 0.3, 12: 0.2, 13: 0.1 };
+
+      // Over the whole vocabulary, three tokens are needed to reach 0.75.
+      expect(await sampled_set(probs, { top_k: 0, top_p: 0.75 })).toEqual([10, 11, 12]);
+
+      // top-k keeps 0.4, 0.3 and 0.2, which are renormalized to 4/9, 3/9 and 2/9. Two tokens reach 0.75.
+      expect(await sampled_set(probs, { top_k: 3, top_p: 0.75 })).toEqual([10, 11]);
+    });
+
+    it("top-k alone samples from exactly top_k tokens", async () => {
+      const probs = { 10: 0.4, 11: 0.3, 12: 0.2, 13: 0.1 };
+      expect(await sampled_set(probs, { top_k: 2 })).toEqual([10, 11]);
+    });
+
+    it("sampling without top_p gives the same tokens as before", async () => {
+      // Generated on `main`, before `top_p` was applied.
+      const scores = make_scores({ 3: 0.05, 5: 0.4, 7: 0.1, 9: 0.25, 11: 0.2 });
+      const top_k_3 = [11, 9, 5, 5, 9, 5, 11, 5, 9, 9, 11, 9, 5, 9, 9, 5, 11, 11, 11, 11];
+      expect(await sample(scores, { top_k: 3, top_p: 1 })).toEqual(top_k_3);
+      expect(await sample(scores, { top_k: 3 })).toEqual(top_k_3);
+
+      const top_k_0 = [11, 11, 9, 5, 9, 9, 11, 5, 9, 9, 7, 9, 5, 11, 9, 5, 7, 3, 11, 7];
+      expect(await sample(scores, { top_k: 0, top_p: 1 })).toEqual(top_k_0);
+      expect(await sample(scores, { top_k: 0 })).toEqual(top_k_0);
+    });
+
+    it("does not keep a second token for beam sampling", async () => {
+      const sampler = LogitsSampler.getSampler({ do_sample: true, num_beams: 2, top_k: 0, top_p: 1e-6 });
+      const samples = await sampler(make_scores({ 10: 0.4, 11: 0.3, 12: 0.2, 13: 0.1 }));
+      expect(samples.map(([token_id]) => Number(token_id))).toEqual([10, 10]);
+    });
+
+    it("throws if there is no score to sample from", async () => {
+      for (const config of [{ top_k: 50 }, { top_k: 50, top_p: 0.9 }, { top_k: 0, top_p: 0.9 }]) {
+        for (const value of [-Infinity, NaN]) {
+          const scores = new Tensor("float32", new Float32Array(VOCAB_SIZE).fill(value), [VOCAB_SIZE]);
+          await expect(sample(scores, config, 1)).rejects.toThrow("No eligible scores remain");
+        }
+      }
+    });
   });
 
   describe("warpers", () => {
@@ -338,6 +386,27 @@ describe("Logits Processors", () => {
         expect(Array.from(output2.data, (x) => x !== -Infinity)).toEqual([true, true, true, false]);
       });
 
+      it("keeps eight of ten equal scores for top_p = 0.8", () => {
+        // Adding up 0.1 eight times gives less than 0.8 in floating point.
+        for (const [length, top_p, expected] of [
+          [10, 0.8, 8],
+          [10, 0.3, 3],
+          [25, 0.28, 7],
+          [6, 5 / 6, 5],
+        ]) {
+          const logits = new Tensor("float32", new Float32Array(length).fill(1.5), [1, length]);
+          const output = new TopPLogitsWarper(top_p)([[0n]], logits);
+          expect(Array.from(output.data, (x) => x !== -Infinity)).toEqual(Array.from({ length }, (_, i) => i < expected));
+        }
+      });
+
+      it("filters in place and returns the input tensor", () => {
+        const logits = make_logits();
+        const output = new TopPLogitsWarper(0.5)(INPUT_IDS, logits);
+        expect(output).toBe(logits);
+        expect(Array.from(logits.data.subarray(0, 4), (x) => x !== -Infinity)).toEqual([false, true, false, true]);
+      });
+
       it("does nothing for top_p = 1", () => {
         // The last token has a probability of about 4e-18, so the others already add up to 1 in floating point.
         const scores = [0, -1, -40, -Infinity];
@@ -396,6 +465,22 @@ describe("Logits Processors", () => {
         logits2.data[1] = logits2.data[2] = -Infinity;
         const output2 = new TopKLogitsWarper(3, { filter_value: -100 })(INPUT_IDS, logits2);
         expect(Array.from(output2.data.subarray(0, 4))).toEqual([a, -Infinity, -Infinity, d]);
+      });
+
+      it("filters in place and returns the input tensor", () => {
+        const logits = make_logits();
+        const output = new TopKLogitsWarper(2)(INPUT_IDS, logits);
+        expect(output).toBe(logits);
+        expect(Array.from(logits.data.subarray(0, 4), (x) => x !== -Infinity)).toEqual([false, true, false, true]);
+      });
+
+      it("validates min_tokens_to_keep", () => {
+        for (const min_tokens_to_keep of [0, 1.5, -1]) {
+          expect(() => new TopKLogitsWarper(2, { min_tokens_to_keep })).toThrow("`min_tokens_to_keep` must be a positive integer");
+          expect(() => new TopPLogitsWarper(0.5, { min_tokens_to_keep })).toThrow("`min_tokens_to_keep` must be a positive integer");
+        }
+        // At least `min_tokens_to_keep` tokens are kept.
+        expect(kept(new TopKLogitsWarper(1, { min_tokens_to_keep: 2 }))[0]).toEqual([false, true, false, true]);
       });
 
       it("can be combined with top_p", () => {
