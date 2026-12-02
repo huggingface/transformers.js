@@ -195,7 +195,7 @@ describe("tokenizer fetch decisions", () => {
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), "offline-tokenizer-"));
     fetch = jest.fn(async () => new Response(null, { status: 404 }));
-    options = { cache_dir: join(directory, "cache"), env: { localModelPath: directory, fetch } };
+    options = { cache_dir: join(directory, "cache"), env: { localModelPath: directory, remoteHost: "https://hub.example.test/", fetch } };
   });
   afterEach(async () => {
     await rm(directory, { recursive: true, force: true });
@@ -204,7 +204,7 @@ describe("tokenizer fetch decisions", () => {
   it("requests the missing tokenizer metadata from the Hub when online", async () => {
     options.env.allowRemoteModels = true;
     await expect(PreTrainedTokenizer.from_pretrained(missingModel, options)).rejects.toBeInstanceOf(ModelFileNotFoundError);
-    expect(fetch).toHaveBeenCalledWith(`https://huggingface.co/${missingModel}/resolve/main/tokenizer_config.json`, expect.anything());
+    expect(fetch).toHaveBeenCalledWith(`https://hub.example.test/${missingModel}/resolve/main/tokenizer_config.json`, expect.anything());
   });
 
   it.each(["global", "session", "local_files_only"])("reports missing files and loads local files in %s mode without fetching", async (mode) => {

@@ -93,6 +93,7 @@ describe("filesystem cache mutations", () => {
       },
     });
     let closed;
+    const cleanupEvents = [];
     const createWriteStream = fs.createWriteStream.bind(fs);
     jest.spyOn(fs, "createWriteStream").mockImplementationOnce((path) => {
       const stream = createWriteStream(path, {
@@ -105,11 +106,20 @@ describe("filesystem cache mutations", () => {
           },
         },
       });
-      closed = new Promise((resolve) => stream.once("close", resolve));
+      closed = new Promise((resolve) => stream.once("close", () => {
+        cleanupEvents.push("close");
+        resolve();
+      }));
+      const unlink = fs.promises.unlink.bind(fs.promises);
+      jest.spyOn(fs.promises, "unlink").mockImplementation((target) => {
+        if (target === path) cleanupEvents.push("unlink payload");
+        return unlink(target);
+      });
       return stream;
     });
     await expect(cache.put(key, new Response(body))).rejects.toThrow("stream failed");
     await closed;
+    expect(cleanupEvents).toEqual(["close", "unlink payload"]);
     expect(await debris()).toEqual([]);
     await cache.put(key, new Response("retry"));
     expect(await (await cache.match(key)).text()).toBe("retry");
