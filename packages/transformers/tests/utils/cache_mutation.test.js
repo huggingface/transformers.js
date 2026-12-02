@@ -98,7 +98,8 @@ describe("filesystem cache mutations", () => {
     expect(await (await cache.match(key)).text()).toBe("retry");
   });
 
-  it("keeps cache reads usable when the directory is read-only", async () => {
+  const permissionTest = process.platform === "win32" || process.getuid?.() === 0 ? it.skip : it;
+  permissionTest("keeps cache reads usable when the directory is read-only", async () => {
     await cache.put(key, new Response("read-only"));
     const parent = dirname(cache.resolve(key).filePath);
     await fs.promises.chmod(parent, 0o555);
