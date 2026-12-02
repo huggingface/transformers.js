@@ -343,6 +343,23 @@ describe("Internal asset loading", () => {
     expect(cache.entries.has(VERSIONED)).toBe(true);
   });
 
+  it("keeps a refreshed filesystem entry when cleanup rejects the obsolete local key", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-refresh-"));
+    try {
+      const fileCache = new FileCache(path.join(directory, "cache"));
+      env.customCache = fileCache;
+      env.localModelPath = "../models/";
+      await fileCache.put(`${MODEL}/tokenizer_config.json`, jsonResponse({ stale: true }));
+
+      expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
+      expect(env.fetch).toHaveBeenCalledWith(`${REMOTE}tokenizer_config.json`, expect.objectContaining({ cache: "reload" }));
+      expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
+      expect(env.fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ["env.allowRemoteModels=false", () => (env.allowRemoteModels = false), {}],
     ["local_files_only", () => {}, { local_files_only: true }],
