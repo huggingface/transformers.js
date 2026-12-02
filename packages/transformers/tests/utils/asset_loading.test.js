@@ -42,6 +42,19 @@ function memoryCache() {
   };
 }
 
+function seedStaleHubTokenizer(cache) {
+  cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+}
+
+async function withTempDirectory(run) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-asset-loading-"));
+  try {
+    await run(directory);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
 describe("Internal asset loading", () => {
   let cache;
   beforeEach(() => {
@@ -150,6 +163,16 @@ describe("Internal asset loading", () => {
     expect(init.cache).toBeUndefined();
   });
 
+  it("preserves an existing query and fragment when versioning only the cache key", async () => {
+    env.remotePathTemplate = "{model}/resolve/{revision}/tokenizer_config.json?download=1#files/";
+    const source = `${REMOTE}tokenizer_config.json?download=1#files/tokenizer_config.json`;
+    const versioned = `${REMOTE}tokenizer_config.json?download=1&__transformersjs_cache_version=1#files/tokenizer_config.json`;
+
+    expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
+    expect(env.fetch.mock.calls.map(([url]) => url)).toEqual([source]);
+    expect([...cache.entries.keys()]).toEqual([versioned]);
+  });
+
   it("uses normal HTTP caching when no cache backend is enabled", async () => {
     env.useCustomCache = false;
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
@@ -157,7 +180,7 @@ describe("Internal asset loading", () => {
   });
 
   it("uses the same versioned identity for metadata, registry checks, and removal", async () => {
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     cache.entries.set(`${REMOTE}onnx/model.onnx`, new Response("weights"));
     expect((await is_cached_files(MODEL)).allCached).toBe(false);
     expect((await is_pipeline_cached_files("text-generation", MODEL)).allCached).toBe(false);
@@ -312,7 +335,7 @@ describe("Internal asset loading", () => {
   });
 
   it("removes a 4.3-style entry after storing its replacement", async () => {
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
     expect(cache.delete).toHaveBeenCalledWith(`${REMOTE}tokenizer_config.json`);
     expect([...cache.entries.keys()]).toEqual([VERSIONED]);
@@ -320,14 +343,14 @@ describe("Internal asset loading", () => {
 
   it("does not require custom caches to support deletion", async () => {
     delete cache.delete;
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
     expect(cache.entries.has(VERSIONED)).toBe(true);
     expect(cache.entries.has(`${REMOTE}tokenizer_config.json`)).toBe(true);
   });
 
   it("keeps old entries when storing a replacement fails", async () => {
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     cache.put.mockRejectedValue(new Error("cache full"));
     env.logLevel = 50;
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
@@ -336,11 +359,25 @@ describe("Internal asset loading", () => {
   });
 
   it("ignores cleanup failures after successfully storing the replacement", async () => {
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     cache.delete.mockRejectedValue(new Error("read-only cache"));
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
     expect(cache.delete).toHaveBeenCalled();
     expect(cache.entries.has(VERSIONED)).toBe(true);
+  });
+
+  it("keeps a refreshed filesystem entry when cleanup rejects the obsolete local key", async () => {
+    await withTempDirectory(async (directory) => {
+      const fileCache = new FileCache(path.join(directory, "cache"));
+      env.customCache = fileCache;
+      env.localModelPath = "../models/";
+      await fileCache.put(`${MODEL}/tokenizer_config.json`, jsonResponse({ stale: true }));
+
+      expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
+      expect(env.fetch).toHaveBeenCalledWith(`${REMOTE}tokenizer_config.json`, expect.objectContaining({ cache: "reload" }));
+      expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
+      expect(env.fetch).toHaveBeenCalledTimes(1);
+    });
   });
 
   it.each([
@@ -349,7 +386,7 @@ describe("Internal asset loading", () => {
   ])("falls back to the outdated copy when %s", async (_name, configure, options) => {
     env.allowLocalModels = true;
     configure();
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     expect(await getModelJSON(MODEL, "tokenizer_config.json", true, options)).toEqual({ stale: true });
     expect(env.fetch).not.toHaveBeenCalled();
     expect(cache.put).not.toHaveBeenCalled();
@@ -362,7 +399,7 @@ describe("Internal asset loading", () => {
   ])("discovers the old tokenizer cache with %s", async (_name, settings, options) => {
     env.allowLocalModels = true;
     Object.assign(env, settings);
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     expect(await get_tokenizer_files(MODEL, options)).toEqual(["tokenizer.json", "tokenizer_config.json"]);
     expect(await getModelJSON(MODEL, "tokenizer_config.json", true, options)).toEqual({ stale: true });
     expect(env.fetch).not.toHaveBeenCalled();
@@ -370,7 +407,7 @@ describe("Internal asset loading", () => {
 
   it("discovers an old tokenizer cache when the metadata request fails offline", async () => {
     env.logLevel = 50;
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     env.fetch = jest.fn(async () => {
       throw new TypeError("Failed to fetch");
     });
@@ -380,7 +417,7 @@ describe("Internal asset loading", () => {
 
   it.each([401, 404, 429, 503])("uses an old tokenizer cache after HTTP %i and refreshes it once available", async (status) => {
     env.logLevel = 50;
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     const online = env.fetch;
     env.fetch = jest.fn(async () => new Response(null, { status }));
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ stale: true });
@@ -462,15 +499,14 @@ describe("Internal asset loading", () => {
   it("still refreshes an old Hub cache after an ordinary filesystem miss", async () => {
     env.allowLocalModels = true;
     env.useFS = true;
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
     expect(env.fetch).toHaveBeenCalledWith(`${REMOTE}tokenizer_config.json`, expect.objectContaining({ cache: "reload" }));
     expect(cache.entries.has(VERSIONED)).toBe(true);
   });
 
   it("keeps filesystem content namespaces separate by directory, not host or token", async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-namespaces-"));
-    try {
+    await withTempDirectory(async (directory) => {
       env.useCustomCache = false;
       env.useFSCache = true;
       env.allowLocalModels = true;
@@ -502,16 +538,14 @@ describe("Internal asset loading", () => {
       expect(fetch).not.toHaveBeenCalled();
       expect(await fs.readFile(path.join(cacheA, MODEL, "v1/config.json"), "utf8")).toBe('{"host":"host-a.example"}');
       expect(await fs.readFile(path.join(cacheB, MODEL, "v1/config.json"), "utf8")).toBe('{"host":"host-b.example"}');
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it.each([null, 404])("refreshes an old Hub cache after local %s, including tokenizer discovery", async (localStatus) => {
     env.useFS = false;
     env.allowLocalModels = true;
     env.logLevel = 50;
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     env.fetch = jest.fn(async (url) => {
       if (url === `${REMOTE}tokenizer_config.json`) return jsonResponse({ updated: true });
       if (localStatus === null) throw new TypeError("Failed to fetch locally");
@@ -534,7 +568,7 @@ describe("Internal asset loading", () => {
     env.useFS = false;
     env.allowLocalModels = true;
     env.logLevel = 50;
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     env.fetch = jest.fn(async (url) => {
       if (url === `${REMOTE}tokenizer_config.json`) return new Response(null, { status: 503 });
       if (localStatus === null) throw new TypeError("Failed to fetch locally");
@@ -580,7 +614,7 @@ describe("Internal asset loading", () => {
 
   it("falls back to the outdated copy when the refresh fails, and replaces it once online", async () => {
     env.logLevel = 50;
-    cache.entries.set(`${REMOTE}tokenizer_config.json`, jsonResponse({ stale: true }));
+    seedStaleHubTokenizer(cache);
     const online = env.fetch;
     env.fetch = jest.fn(async () => {
       throw new TypeError("Failed to fetch");
@@ -603,8 +637,7 @@ describe("Internal asset loading", () => {
   });
 
   it("serves the outdated filesystem copy offline from a cache folder filled by an older version", async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-offline-"));
-    try {
+    await withTempDirectory(async (directory) => {
       await fs.mkdir(path.join(directory, MODEL), { recursive: true });
       await fs.writeFile(path.join(directory, MODEL, "tokenizer_config.json"), '{"stale":true}');
       env.customCache = new FileCache(directory);
@@ -613,9 +646,7 @@ describe("Internal asset loading", () => {
       expect(await get_tokenizer_files(MODEL)).toEqual(["tokenizer.json", "tokenizer_config.json"]);
       expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ stale: true });
       expect(await getModelFile(MODEL, "tokenizer_config.json", true, {}, true)).toBe(path.join(directory, MODEL, "tokenizer_config.json"));
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it("captures the source, transport, and cache before asynchronous cache lookup", async () => {
@@ -688,8 +719,7 @@ describe("Internal asset loading", () => {
   });
 
   it("keeps the repo layout for versioned filesystem entries while preserving revisions and unrelated entries", async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-assets-"));
-    try {
+    await withTempDirectory(async (directory) => {
       const fileCache = new FileCache(directory);
       env.customCache = fileCache;
       await fileCache.put(`${MODEL}/tokenizer_config.json`, jsonResponse({ stale: true }));
@@ -702,9 +732,7 @@ describe("Internal asset loading", () => {
       const revision = new AssetLoadingContext({ revision: "v1" }).resolve(MODEL, "tokenizer_config.json", fileCache);
       expect(revision.proposedCacheKey).toBe(`${MODEL}/v1/tokenizer_config.json?__transformersjs_cache_version=1`);
       expect(revision.remoteURL).toBe(`https://huggingface.co/${MODEL}/resolve/v1/tokenizer_config.json`);
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it.each([
@@ -712,8 +740,7 @@ describe("Internal asset loading", () => {
     ["model/config.json?download=true&__transformersjs_cache_version=1", "model/config.json?download=true"],
     ["model/config.json?__transformersjs_cache_version=1&download=true#fragment", "model/config.json?download=true#fragment"],
   ])("stores %s at the unversioned path and tracks its version beside it", async (key, originalKey) => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-file-identity-"));
-    try {
+    await withTempDirectory(async (directory) => {
       const fileCache = new FileCache(directory);
       await fileCache.put(originalKey, jsonResponse({ old: true }));
       expect(await fileCache.match(key)).toBeUndefined();
@@ -727,14 +754,11 @@ describe("Internal asset loading", () => {
       expect(await fileCache.delete(key)).toBe(true);
       expect(await fileCache.match(key)).toBeUndefined();
       expect(await fs.readdir(path.join(directory, "model"))).toEqual([]);
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it("rejects filesystem cache keys that resolve outside the cache directory", async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-file-outside-"));
-    try {
+    await withTempDirectory(async (directory) => {
       const fileCache = new FileCache(path.join(directory, "cache"));
       for (const key of ["model/../../outside/config.json", "../outside.json", "model/.."]) {
         await expect(fileCache.put(key, jsonResponse({}))).rejects.toThrow("outside the cache directory");
@@ -745,9 +769,7 @@ describe("Internal asset loading", () => {
       // Names that merely start with ".." stay inside
       await fileCache.put("..model/config.json", jsonResponse({ ok: true }));
       expect(await (await fileCache.match("..model/config.json")).json()).toEqual({ ok: true });
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it.each([
@@ -755,34 +777,34 @@ describe("Internal asset loading", () => {
     ["filename", "..\\other-model\\config.json", {}],
     ["revision", "config.json", { revision: "../other-model" }],
   ])("rejects .. path segments in the %s, which could point at another model's cache entry (%j)", async (_name, filename, options) => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-cache-segments-"));
-    try {
+    await withTempDirectory(async (directory) => {
       env.customCache = new FileCache(directory);
       await expect(getModelJSON("org/model", filename, true, options)).rejects.toThrow('".." path segments are not allowed');
       expect(env.fetch).not.toHaveBeenCalled();
       expect(await fs.readdir(directory)).toEqual([]);
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 
   it("returns the repo-layout filesystem path for a versioned asset on download and cache hit", async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-return-path-"));
-    try {
+    await withTempDirectory(async (directory) => {
       env.customCache = new FileCache(directory);
       const expectedPath = path.join(directory, MODEL, "tokenizer_config.json");
       expect(await getModelFile(MODEL, "tokenizer_config.json", true, {}, true)).toBe(expectedPath);
       expect(await getModelFile(MODEL, "tokenizer_config.json", true, {}, true)).toBe(expectedPath);
       expect(await fs.readFile(expectedPath, "utf8")).toBe('{"updated":true}');
       expect(env.fetch).toHaveBeenCalledTimes(1);
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
+  });
+
+  it("accepts ordinary nested filenames and revisions without parent segments", async () => {
+    const filename = "metadata/config.json";
+    const revision = "refs/pr/42";
+    expect(await getModelJSON(MODEL, filename, true, { revision })).toEqual({ updated: true });
+    expect(env.fetch.mock.calls.map(([url]) => url)).toEqual([`https://huggingface.co/${MODEL}/resolve/refs%2Fpr%2F42/metadata/config.json`]);
   });
 
   it("reads actual local source files without renaming, versioning, or deleting them", async () => {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-local-assets-"));
-    try {
+    await withTempDirectory(async (directory) => {
       const source = path.join(directory, "model");
       await fs.mkdir(source);
       await fs.writeFile(path.join(source, "tokenizer_config.json"), '{"local":true}');
@@ -791,9 +813,8 @@ describe("Internal asset loading", () => {
       env.customCache = new FileCache(path.join(directory, "cache"));
       expect(await getModelJSON(source, "tokenizer_config.json", true, { local_files_only: true })).toEqual({ local: true });
       expect(await fs.readFile(path.join(source, "tokenizer_config.json"), "utf8")).toBe('{"local":true}');
+      expect(await fs.readdir(source)).toEqual(["tokenizer_config.json"]);
       expect(env.fetch).not.toHaveBeenCalled();
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    });
   });
 });
