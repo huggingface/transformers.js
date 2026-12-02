@@ -84,6 +84,21 @@ describe("Image utilities (canvas)", () => {
       ]);
     });
 
+    it("should round a crop offset and a pad offset down in the same call", async () => {
+      // Offsets of 1.5 on x (crop) and -1.5 on y (pad).
+      const cropped = await make_image().center_crop(2, 6);
+      expect(drawImage).toHaveBeenCalledWith(1, 0, 2, 6, 0, 1, 2, 6);
+      expect(cropped.size).toEqual([2, 6]);
+      expect(to_rows(cropped)).toEqual([
+        [0, 0],
+        [10, 20],
+        [110, 120],
+        [210, 220],
+        [0, 0],
+        [0, 0],
+      ]);
+    });
+
     it("should crop when the difference in size is even", async () => {
       const cropped = await make_image().center_crop(3, 1);
       expect(drawImage).toHaveBeenCalledWith(1, 1, 3, 1, 0, 0, 3, 1);
