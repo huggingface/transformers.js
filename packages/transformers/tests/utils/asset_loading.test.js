@@ -150,6 +150,16 @@ describe("Internal asset loading", () => {
     expect(init.cache).toBeUndefined();
   });
 
+  it("preserves an existing query and fragment when versioning only the cache key", async () => {
+    env.remotePathTemplate = "{model}/resolve/{revision}/tokenizer_config.json?download=1#files/";
+    const source = `${REMOTE}tokenizer_config.json?download=1#files/tokenizer_config.json`;
+    const versioned = `${REMOTE}tokenizer_config.json?download=1&__transformersjs_cache_version=1#files/tokenizer_config.json`;
+
+    expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
+    expect(env.fetch.mock.calls.map(([url]) => url)).toEqual([source]);
+    expect([...cache.entries.keys()]).toEqual([versioned]);
+  });
+
   it("uses normal HTTP caching when no cache backend is enabled", async () => {
     env.useCustomCache = false;
     expect(await getModelJSON(MODEL, "tokenizer_config.json")).toEqual({ updated: true });
@@ -797,6 +807,13 @@ describe("Internal asset loading", () => {
     }
   });
 
+  it("accepts ordinary nested filenames and revisions without parent segments", async () => {
+    const filename = "metadata/config.json";
+    const revision = "refs/pr/42";
+    expect(await getModelJSON(MODEL, filename, true, { revision })).toEqual({ updated: true });
+    expect(env.fetch.mock.calls.map(([url]) => url)).toEqual([`https://huggingface.co/${MODEL}/resolve/refs%2Fpr%2F42/metadata/config.json`]);
+  });
+
   it("reads actual local source files without renaming, versioning, or deleting them", async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-local-assets-"));
     try {
@@ -808,6 +825,7 @@ describe("Internal asset loading", () => {
       env.customCache = new FileCache(path.join(directory, "cache"));
       expect(await getModelJSON(source, "tokenizer_config.json", true, { local_files_only: true })).toEqual({ local: true });
       expect(await fs.readFile(path.join(source, "tokenizer_config.json"), "utf8")).toBe('{"local":true}');
+      expect(await fs.readdir(source)).toEqual(["tokenizer_config.json"]);
       expect(env.fetch).not.toHaveBeenCalled();
     } finally {
       await fs.rm(directory, { recursive: true, force: true });
