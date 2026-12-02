@@ -17,15 +17,16 @@ describe("Image processor utilities", () => {
       expect(labels).toEqual([0, 1, 2]);
     });
 
-    it("should resize to the target size", () => {
-      const [{ segmentation, labels }] = post_process_semantic_segmentation(make_outputs(), [[4, 4]]);
-      expect(segmentation.tolist()).toEqual([
-        [2, 2, 0, 0],
-        [2, 2, 0, 0],
-        [1, 1, 0, 0],
-        [1, 1, 0, 0],
-      ]);
-      expect(labels).toEqual([0, 1, 2]);
+    it("should resize the logits to the target size before taking the largest", () => {
+      // [batch_size=1, num_labels=2, height=1, width=2]
+      const outputs = { logits: new Tensor("float32", Float32Array.from([0, 0, 5, -1]), [1, 2, 1, 2]) };
+
+      // Interpolating the logits moves the boundary between the two labels:
+      // resizing the labels ([1, 0]) after taking the largest would give [1, 1, 0, 0] instead.
+      const [{ segmentation, labels }] = post_process_semantic_segmentation(outputs, [[1, 4]]);
+      expect(segmentation.dims).toEqual([1, 4]);
+      expect(segmentation.tolist()).toEqual([[1, 1, 1, 0]]);
+      expect(labels).toEqual([0, 1]);
     });
 
     it("should not modify the logits when no target size is given", () => {
