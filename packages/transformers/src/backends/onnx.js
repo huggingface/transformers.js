@@ -146,6 +146,19 @@ if (ORT_SYMBOL in globalThis) {
 }
 
 /**
+ * Default session options for auxiliary operator sessions (see ops/registry.js).
+ * Keyed off the backend's built-in Web selection: only the bundled
+ * onnxruntime-web path pins WASM (matching its own `defaultDevices`); runtimes
+ * that inject their own ONNX object via `Symbol.for('onnxruntime')` and Node
+ * keep empty options, so ORT's own defaults apply even though their `env.wasm`
+ * may be populated. Evaluated once at module load (the selection above runs
+ * before this statement).
+ *
+ * @type {import('onnxruntime-common').InferenceSession.SessionOptions}
+ */
+export const AUX_SESSION_OPTIONS = Object.freeze(ONNX === ONNX_WEB ? { executionProviders: [...defaultDevices] } : {});
+
+/**
  * Get the list of devices supported in the current environment, sorted by priority/performance.
  * A new array is returned on each call, so modifying it does not affect device selection.
  * @returns {import("../utils/devices.js").DeviceType[]} The supported devices.
