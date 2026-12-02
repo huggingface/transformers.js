@@ -33,7 +33,7 @@ export class Sam3Processor extends Processor {
     }
 
     /**
-     * Filters predictions by their joint object and concept presence score, then binarizes the masks.
+     * Filters predictions by object confidence, weighted by concept presence when available, then binarizes the masks.
      * @param {Sam3ImageSegmentationOutput} outputs Raw detector outputs.
      * @param {Object} [options] Post-processing options.
      * @param {number} [options.threshold=0.3] Minimum instance confidence, exclusive.
@@ -46,7 +46,7 @@ export class Sam3Processor extends Processor {
     post_process_instance_segmentation(outputs, { threshold = 0.3, mask_threshold = 0.5, target_sizes = null } = {}) {
         const { pred_logits, presence_logits, pred_boxes, pred_masks } = outputs;
         const batch_scores = pred_logits.sigmoid();
-        const presence = presence_logits.sigmoid().data;
+        const presence = presence_logits?.sigmoid().data;
         if (target_sizes !== null && target_sizes.length !== batch_scores.dims[0]) {
             throw new Error('Make sure that you pass in as many target sizes as images.');
         }
@@ -58,7 +58,8 @@ export class Sam3Processor extends Processor {
             const scores = [];
             const boxes = [];
             const masks = [];
-            for (const [j, score] of batch.mul_(Number(presence[i])).data.entries()) {
+            if (presence) batch.mul_(Number(presence[i]));
+            for (const [j, score] of batch.data.entries()) {
                 if (!(score > score_threshold)) continue;
                 scores.push(score);
 

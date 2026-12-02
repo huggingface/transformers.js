@@ -8,7 +8,7 @@ import { pick } from '../../utils/core.js';
  * @property {Tensor} pred_masks Mask logits of shape `[batch_size, num_queries, height, width]`.
  * @property {Tensor} pred_boxes Normalized boxes in xyxy format, of shape `[batch_size, num_queries, 4]`.
  * @property {Tensor} pred_logits Object logits of shape `[batch_size, num_queries]`.
- * @property {Tensor} presence_logits Concept presence logits of shape `[batch_size, 1]`.
+ * @property {Tensor|null} [presence_logits] Concept presence logits of shape `[batch_size, 1]`, when available.
  * @property {Tensor} semantic_seg Semantic mask logits of shape `[batch_size, 1, height, width]`.
  */
 
@@ -20,6 +20,7 @@ export class Sam3PreTrainedModel extends PreTrainedModel {}
 export class Sam3Model extends Sam3PreTrainedModel {
     /**
      * Encode an image for reuse with multiple text prompts.
+     * The caller owns the returned features and should dispose of any GPU tensors when finished.
      * @param {Object} inputs
      * @param {Tensor} inputs.pixel_values Preprocessed images from `Sam3Processor`.
      * @returns {Promise<Record<string, Tensor>>} Multi-scale vision features.
@@ -30,6 +31,8 @@ export class Sam3Model extends Sam3PreTrainedModel {
 
     /**
      * Encode a text prompt for reuse with multiple images.
+     * The caller owns the returned tensor and should dispose of it if it resides on the GPU.
+     * Keep the attention mask to use with these features.
      * @param {Object} inputs
      * @param {Tensor} inputs.input_ids Token IDs from `Sam3Processor`.
      * @param {Tensor} inputs.attention_mask Attention mask from `Sam3Processor`.
@@ -42,20 +45,36 @@ export class Sam3Model extends Sam3PreTrainedModel {
 
     /**
      * Predict masks, boxes and scores for each image and text pair.
+     * Features computed inside this call are released after inference if they reside on the GPU.
+     * Features supplied by the caller can be reused across calls.
      * @param {Object} inputs
      * @param {Tensor} [inputs.pixel_values] Preprocessed images, required unless vision features are provided.
      * @param {Tensor} [inputs.input_ids] Token IDs, required unless text features are provided.
-     * @param {Tensor} inputs.attention_mask Attention mask for the text prompt.
+     * @param {Tensor} inputs.attention_mask Attention mask for the text prompt. If using cached text features, pass
+     * the same attention mask used to compute them.
      * @param {Record<string, Tensor>} [inputs.vision_features] Cached features from `get_image_features`.
      * @param {Tensor} [inputs.text_features] Cached features from `get_text_features`.
      * @returns {Promise<Sam3ImageSegmentationOutput>} Raw detector outputs.
      */
     async forward({ pixel_values, input_ids, attention_mask, vision_features, text_features }) {
-        vision_features ??= await this.get_image_features({ pixel_values });
-        text_features ??= await this.get_text_features({ input_ids, attention_mask });
+        const owned_features = [];
+        try {
+            if (vision_features == null) {
+                vision_features = await this.get_image_features({ pixel_values });
+                owned_features.push(...Object.values(vision_features));
+            }
+            if (text_features == null) {
+                text_features = await this.get_text_features({ input_ids, attention_mask });
+                owned_features.push(text_features);
+            }
 
-        const session = this.sessions.prompt_decoder;
-        const inputs = pick({ ...vision_features, text_features, attention_mask }, session.inputNames);
-        return /** @type {Sam3ImageSegmentationOutput} */ (await sessionRun(session, inputs));
+            const session = this.sessions.prompt_decoder;
+            const inputs = pick({ ...vision_features, text_features, attention_mask }, session.inputNames);
+            return /** @type {Sam3ImageSegmentationOutput} */ (await sessionRun(session, inputs));
+        } finally {
+            for (const feature of owned_features) {
+                if (feature?.location === 'gpu-buffer') feature.dispose();
+            }
+        }
     }
 }

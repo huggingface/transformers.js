@@ -33,8 +33,6 @@
       title: Accessing Private/Gated Models
     - local: guides/node-audio-processing
       title: Server-side Audio Processing
-    - local: guides/sam3
-      title: Text-prompted segmentation with SAM 3
   title: Developer Guides
 - sections:
     - local: integrations/vercel-ai-sdk

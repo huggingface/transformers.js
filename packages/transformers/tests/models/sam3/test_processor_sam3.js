@@ -49,15 +49,16 @@ export default () => {
 
     const outputs = {
       pred_logits: new Tensor("float32", [4, 2, 0, 4, 2, 0], [2, 3]),
-      presence_logits: new Tensor("float32", [2, -8], [2, 1]),
       pred_boxes: new Tensor("float32", [0, 0.5, 1, 1, 0.5, 0, 1, 0.5, ...Array(16).fill(0)], [2, 3, 4]),
       pred_masks: new Tensor("float32", [4, -1, -1, 4, ...Array(8).fill(4)], [2, 3, 1, 2]),
     };
-    const [matches, noMatches] = processor.post_process_instance_segmentation(outputs, {
+    const presence_logits = new Tensor("float32", [2, -8], [2, 1]);
+    const options = {
       threshold: 0.5,
       mask_threshold: 0.7,
       target_sizes: original_sizes,
-    });
+    };
+    const [matches, noMatches] = processor.post_process_instance_segmentation({ ...outputs, presence_logits }, options);
     expect(matches.scores).toHaveLength(2);
     expect(matches.scores[0]).toBeCloseTo(0.8649549, 6);
     expect(matches.scores[1]).toBeCloseTo(0.7758035, 6);
@@ -70,5 +71,10 @@ export default () => {
       [[2, 3], "bool", [0, 0, 1, 0, 0, 1]],
     ]);
     expect(noMatches).toEqual({ scores: [], boxes: [], masks: [] });
+
+    const [first, second] = processor.post_process_instance_segmentation(outputs, options);
+    expect(first.scores).toBeCloseToNested([0.98201376, 0.8807971], 6);
+    expect(second.scores).toEqual(first.scores);
+    expect(second.masks).toHaveLength(2);
   });
 };
