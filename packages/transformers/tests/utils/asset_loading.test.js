@@ -88,6 +88,7 @@ describe("Internal asset loading", () => {
     env.backends = { onnx };
     env.logLevel = 50;
     env.useWasmCache = !env.useWasmCache;
+    env.useWasmJSPI = !env.useWasmJSPI;
     expect(new AssetLoadingContext().key(MODEL, "config.json")).toBe(key);
   });
 
