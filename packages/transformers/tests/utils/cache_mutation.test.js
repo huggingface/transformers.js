@@ -86,13 +86,30 @@ describe("filesystem cache mutations", () => {
   });
 
   it("cleans a failed staged stream without leaving temporary files", async () => {
+    let failSource;
     const body = new ReadableStream({
       start(controller) {
-        controller.enqueue(new Uint8Array([1]));
-        controller.error(new Error("stream failed"));
+        failSource = () => controller.error(new Error("stream failed"));
       },
     });
+    let closed;
+    const createWriteStream = fs.createWriteStream.bind(fs);
+    jest.spyOn(fs, "createWriteStream").mockImplementationOnce((path) => {
+      const stream = createWriteStream(path, {
+        fs: {
+          ...fs,
+          open(...args) {
+            failSource();
+            // Let the pipeline observe the failed source before opening the temp file.
+            setImmediate(() => fs.open(...args));
+          },
+        },
+      });
+      closed = new Promise((resolve) => stream.once("close", resolve));
+      return stream;
+    });
     await expect(cache.put(key, new Response(body))).rejects.toThrow("stream failed");
+    await closed;
     expect(await debris()).toEqual([]);
     await cache.put(key, new Response("retry"));
     expect(await (await cache.match(key)).text()).toBe("retry");
