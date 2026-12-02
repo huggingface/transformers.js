@@ -1,5 +1,7 @@
 import { DynamicCache } from "../../src/cache_utils.js";
 
+import type { StaticCache } from "../../src/cache_utils.js";
+
 import type { Tensor } from "../../src/utils/tensor.js";
 
 import type { TextGenerationConfig } from "../../src/pipelines/text-generation.js";
@@ -21,13 +23,14 @@ for (const key in cache) {
 // Ensure tensors in cache can be disposed
 type T4 = Expect<Equal<ReturnType<typeof cache.dispose>, Promise<void>>>;
 
-// Ensure past_key_values accepts DynamicCache or null
+// Ensure past_key_values accepts DynamicCache, StaticCache or null
 type PastKeyValues = TextGenerationConfig['past_key_values'];
-type T5 = Expect<Equal<PastKeyValues, DynamicCache | null | undefined>>;
+type T5 = Expect<Equal<PastKeyValues, DynamicCache | StaticCache | null | undefined>>;
 
-// Ensure DynamicCache is assignable to past_key_values
+// Ensure DynamicCache and StaticCache are assignable to past_key_values
 type IsAssignable<T, U> = T extends U ? true : false;
 type T6 = Expect<IsAssignable<DynamicCache, NonNullable<PastKeyValues>>>;
+type T6b = Expect<IsAssignable<StaticCache, NonNullable<PastKeyValues>>>;
 type T7 = Expect<IsAssignable<null, PastKeyValues>>;
 
 // Ensure invalid types are NOT assignable to past_key_values
