@@ -106,10 +106,12 @@ describe("filesystem cache mutations", () => {
           },
         },
       });
-      closed = new Promise((resolve) => stream.once("close", () => {
-        cleanupEvents.push("close");
-        resolve();
-      }));
+      closed = new Promise((resolve) =>
+        stream.once("close", () => {
+          cleanupEvents.push("close");
+          resolve();
+        }),
+      );
       const unlink = fs.promises.unlink.bind(fs.promises);
       jest.spyOn(fs.promises, "unlink").mockImplementation((target) => {
         if (target === path) cleanupEvents.push("unlink payload");
