@@ -1,4 +1,5 @@
 import { Qwen3_5ForConditionalGeneration, Qwen3_5ForCausalLM, AutoProcessor, AutoTokenizer, RawImage } from "../../../src/transformers.js";
+import { jest } from "@jest/globals";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../../init.js";
 
@@ -167,6 +168,7 @@ export default () => {
     beforeAll(async () => {
       model = await Qwen3_5ForCausalLM.from_pretrained(model_id, DEFAULT_MODEL_OPTIONS);
       tokenizer = await AutoTokenizer.from_pretrained(model_id);
+      tokenizer.padding_side = "left";
     }, MAX_MODEL_LOAD_TIME);
 
     it(
@@ -179,6 +181,63 @@ export default () => {
           do_sample: false,
         });
         expect(outputs.tolist()).toEqual([[14556n, 156450n, 73097n, 47596n, 67970n, 15437n, 244844n, 43757n, 26602n, 3582n]]);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "generate w/ text-only prefix past_key_values",
+      async () => {
+        const inputs = tokenizer("hello world, how are you?");
+
+        // Cache a prefix of the prompt (e.g., a system prompt shared by many requests)
+        const prefix_length = 3;
+        const { past_key_values } = await model.generate({
+          input_ids: inputs.input_ids.slice(null, [0, prefix_length]),
+          attention_mask: inputs.attention_mask.slice(null, [0, prefix_length]),
+          max_new_tokens: 1,
+          do_sample: false,
+          return_dict_in_generate: true,
+        });
+        expect(past_key_values.get_seq_length()).toEqual(prefix_length);
+        expect(inputs.input_ids.dims[1] - prefix_length).toBeGreaterThanOrEqual(2); // uncached tokens
+
+        // Run w/o PKV
+        const generated_ids = await model.generate({ ...inputs, max_new_tokens: 5, do_sample: false });
+
+        // Run w/ PKV (only the uncached part of the prompt is processed)
+        const generated_ids_pkv = await model.generate({ ...inputs, past_key_values, max_new_tokens: 5, do_sample: false });
+
+        expect(generated_ids_pkv.tolist()).toEqual(generated_ids.tolist());
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "batch_size>1 keeps left padding in cached steps",
+      async () => {
+        const inputs = tokenizer(["hello", "hello world, how are you?"], { padding: true });
+        const padding = inputs.attention_mask.tolist()[0].filter((x) => x === 0n).length;
+        expect(padding).toBeGreaterThan(0);
+
+        const session = model.sessions["decoder_model_merged"] ?? model.sessions["model"];
+        const run = jest.spyOn(session, "run");
+        try {
+          await model.generate({ ...inputs, max_new_tokens: 3, do_sample: false });
+
+          // Attention masks the decoder received for cached one-token steps
+          const masks = run.mock.calls
+            .map(([feeds]) => feeds)
+            .filter((feeds) => feeds.inputs_embeds.dims[1] === 1)
+            .map((feeds) => feeds.attention_mask);
+          expect(masks).toHaveLength(2);
+          for (const mask of masks) {
+            const row = Array.from(mask.data.slice(0, mask.dims[1]));
+            expect(row.slice(0, padding)).toEqual(new Array(padding).fill(0n));
+          }
+        } finally {
+          run.mockRestore();
+        }
       },
       MAX_TEST_EXECUTION_TIME,
     );
