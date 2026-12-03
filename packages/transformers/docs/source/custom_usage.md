@@ -33,7 +33,9 @@ const privatePipe = await pipeline(
 
 Fields that a loader's `options.env` does not override are read from the global `env` when they are needed, so later changes to the global `env` still apply. Pipelines also use their `options.env` when they download image or audio inputs given as URLs.
 
-In Node.js, `env.remoteHost` defaults to `HF_ENDPOINT` when set and not empty, otherwise `https://huggingface.co/`. `env.hfToken` defaults to `HF_TOKEN`, falling back to `HF_ACCESS_TOKEN`. Both variables are read when they are needed, not when the library is imported, so they can be loaded afterwards (for example, with `dotenv`). Explicit global assignments replace those defaults, and an `options.env` value takes precedence for that loader. Tokens from `HF_TOKEN`, `HF_ACCESS_TOKEN` or `env.hfToken` are only sent to `https://huggingface.co` and `https://hf.co`. To authenticate against another host, pass `hfToken` and `remoteHost` together in `options.env`. Browser environments do not send token authorization headers.
+In Node.js, `env.remoteHost` defaults to `HF_ENDPOINT` when set and not empty, otherwise `https://huggingface.co/`. `env.hfToken` defaults to `HF_TOKEN`, falling back to `HF_ACCESS_TOKEN`. Both variables are read when they are needed, not when the library is imported, so they can be loaded afterwards (for example, with `dotenv`). Explicit global assignments replace those defaults, and an `options.env` value takes precedence for that loader.
+
+Node.js and compatible runtimes detected as Node.js-like automatically send the token to `https://huggingface.co` and `https://hf.co` on the default HTTPS port (`443`). To authorize an additional origin, including a non-default port on either official hostname, pass `hfToken` and `remoteHost` together in the same `options.env`. That token is also sent to requests matching the configured scheme, hostname, and port. Custom HTTP endpoints are supported when explicitly paired this way. Browsers do not send automatic token authorization headers.
 
 The `cache_dir` and `local_files_only` options keep working as before, and are applied after environment resolution:
 
