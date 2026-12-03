@@ -195,6 +195,21 @@ function addAudioEmbeddings(s, inputs_embeds, current_len) {
 }
 
 /**
+ * The end-of-sequence token of this call, or `null` when it names none.
+ * An empty list names no token either.
+ * @param {Object} s Encoder state.
+ * @returns {number|null} The first end-of-sequence token, if any.
+ * @private
+ */
+function firstEosToken(s) {
+    const { eos_token_id } = s;
+    if (Array.isArray(eos_token_id)) {
+        return eos_token_id.length > 0 ? eos_token_id[0] : null;
+    }
+    return eos_token_id ?? null;
+}
+
+/**
  * Logits that put all probability on the end-of-sequence token, for a decoding step
  * whose audio has run out.
  *
@@ -205,18 +220,18 @@ function addAudioEmbeddings(s, inputs_embeds, current_len) {
  * exhausted. Here the loop can only learn that the stream has ended once it needs the
  * next chunk, so the step is answered with `</s>` instead of being decoded.
  *
- * A call without an end-of-sequence token can only fail at that step, never earlier:
- * until the audio runs out, nothing here is needed.
+ * A call without an end-of-sequence token never reaches this helper: `forward` ends
+ * generation on that step instead (no audio left to decode, no token to force).
  * @param {Object} s Encoder state.
  * @param {number} seq_len Number of positions in the current step.
  * @returns {Tensor} Logits of shape `[1, seq_len, vocab_size]`.
  * @private
  */
 function endOfSequenceLogits(s, seq_len) {
-    const { vocab_size, eos_token_id } = s;
-    // Normalize first: an empty list names no token either, and a row of all
-    // `-Infinity` is `NaN` after the softmax rather than an end of sequence.
-    const eos = Array.isArray(eos_token_id) ? eos_token_id[0] : eos_token_id;
+    const { vocab_size } = s;
+    // A row of all `-Infinity` is `NaN` after the softmax rather than an end of
+    // sequence; callers stop before this without a token to force.
+    const eos = firstEosToken(s);
     if (eos == null) {
         throw new Error('VoxtralRealtime needs an `eos_token_id` to end generation when the audio runs out.');
     }
@@ -255,8 +270,8 @@ class AudioExhaustedLogitsProcessor extends LogitsProcessor {
 
     _call(input_ids, logits) {
         if (!this._s.forcing_eos) return logits;
-        const { eos_token_id } = this._s;
-        const eos_tokens = Array.isArray(eos_token_id) ? eos_token_id : [eos_token_id];
+        const eos_tokens = Array.isArray(this._s.eos_token_id) ? this._s.eos_token_id : [this._s.eos_token_id];
+        if (eos_tokens.length === 0 || eos_tokens[0] == null) return logits;
         for (let i = 0; i < logits.dims[0]; ++i) {
             const row = /** @type {Float32Array} */ (logits[i].data);
             row.fill(-Infinity);
@@ -303,6 +318,11 @@ export class VoxtralRealtimeForConditionalGeneration extends VoxtralRealtimePreT
                 // `AudioExhaustedLogitsProcessor` force `</s>` whatever the other
                 // processors did to these logits; the cache is not advanced here, and
                 // does not need to be, because generation stops on that token.
+                if (firstEosToken(enc) == null) {
+                    // No end-of-sequence token to force and no audio left to decode:
+                    // end generation successfully instead of failing at this step.
+                    return { stop: true };
+                }
                 enc.forcing_eos = true;
                 return { logits: endOfSequenceLogits(enc, current_len) };
             }
@@ -334,8 +354,8 @@ export class VoxtralRealtimeForConditionalGeneration extends VoxtralRealtimePreT
 
         // Resolve the effective generation config before the encoder state is created, so
         // that the state carries the `eos_token_id` this call uses — `generate({ eos_token_id })`
-        // and a per-call `generation_config` included. A missing one is not an error yet: a
-        // call that stops before the audio runs out never needs it.
+        // and a per-call `generation_config` included. A missing one is fine: generation
+        // ends without a token at the step whose audio has run out.
         const { eos_token_id } = this._prepare_generation_config(generation_config, kwargs);
 
         const enc_state = createEncoderState(this, input_features);

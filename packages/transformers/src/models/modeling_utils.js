@@ -972,6 +972,13 @@ export class PreTrainedModel extends Callable {
             model_inputs = this.prepare_inputs_for_generation(all_input_ids, model_inputs, generation_config);
             outputs = await this.forward(model_inputs);
 
+            // A model may end generation without emitting a token (for example a streaming
+            // model whose input has run out while EOS stopping is disabled). Breaking here
+            // leaves `all_input_ids` as they are and lets the streamer close normally.
+            if (outputs.stop === true) {
+                break;
+            }
+
             if (generation_config.return_dict_in_generate) {
                 if (generation_config.output_attentions) {
                     // Get attentions if they are present
