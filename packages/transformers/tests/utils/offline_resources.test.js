@@ -95,6 +95,18 @@ describe("local parsed decoding", () => {
     expect(result[0].generated_text.at(-1)).toEqual({ role: "assistant", content: "", tool_calls: { arguments: "hello ." } });
   });
 
+  it("parses generated tokens with an empty prefix when the chat prompt has no tokens", async () => {
+    const template = { start_anchor: "<assistant>", fields: { content: { open: "<final>", close: "</final>" } } };
+    const tokenizer = localTokenizer(template);
+    tokenizer.chat_template = "{% if false %}unused{% endif %}";
+    const parse = jest.spyOn(tokenizer, "parse_response");
+    const pipe = pipeFor(tokenizer, "<assistant><final>hello</final>");
+
+    const result = await pipe([{ role: "user", content: "test" }]);
+    expect(parse).toHaveBeenCalledWith("<assistant><final>hello</final>", expect.objectContaining({ prefix: "" }));
+    expect(result[0].generated_text.at(-1)).toEqual({ role: "assistant", content: "hello" });
+  });
+
   it.each([undefined, "custom"])("returns reusable batched histories and preserves explicit role %j", async (role) => {
     const template = { ...(role === undefined ? {} : { defaults: { role } }), start_anchor: "<assistant>", fields: { content: { open: "<final>", close: "</final>" } } };
     const pipe = pipeFor(localTokenizer(template), "<final>hello</final>");

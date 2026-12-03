@@ -231,7 +231,7 @@ export class TextGenerationPipeline
                 const row = rows[i].slice(0, end === -1 ? undefined : end + 1);
                 const options = { skip_special_tokens: false, clean_up_tokenization_spaces: false };
                 // Chat templates often pre-write part of the assistant message (e.g. an opening <think> tag).
-                const prefix = this.tokenizer.decode(row.slice(0, prompt_length), options);
+                const prefix = prompt_length > 0 ? this.tokenizer.decode(row.slice(0, prompt_length), options) : '';
                 try {
                     message = this.tokenizer.parse_response(this.tokenizer.decode(row, options).slice(prefix.length), {
                         prefix,
