@@ -226,7 +226,8 @@ export const LogLevel = Object.freeze({
  * @property {string} localModelPath Path to load local models from. By default, it is `/models/` relative to the library's installed location when a file system is available (e.g., Node.js), and the `/models/` URL path otherwise (e.g., browsers).
  * @property {(input: string | URL, init?: any) => Promise<any>} fetch The fetch function to use. Defaults to `fetch`.
  * @property {string|null|undefined} hfToken Hugging Face access token to use for requests to the Hugging Face Hub. Defaults to the `HF_TOKEN` (or `HF_ACCESS_TOKEN`) environment variable, read on access. Set `null` to suppress inherited credentials.
- * Only Node.js sends the token automatically, to `https://huggingface.co` and `https://hf.co` on port 443.
+ * Node.js and compatible runtimes detected as Node.js-like send the token automatically to `https://huggingface.co` and `https://hf.co` on port 443.
+ * Browsers do not send automatic token headers.
  * To authorize an additional HTTP or HTTPS origin (including a non-default port), set `remoteHost` and `hfToken` together in the same `options.env`.
  * Requests must match that origin's scheme, hostname, and port; `HF_ENDPOINT` alone does not authorize an additional origin.
  * @property {string|null} cacheDir The directory to use for caching files with the file system. By default, it is `.cache` relative to the library's installed location when a file system is available (e.g., Node.js), and `null` otherwise (e.g., browsers).
