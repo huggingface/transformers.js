@@ -154,7 +154,9 @@ export class TokenClassificationPipeline
 
                 // TODO add option to keep special tokens?
                 const word = this.tokenizer.decode([ids[j]], { skip_special_tokens: true });
-                if (word === '') continue; // Was a special token: neither returned nor a break.
+                // A token that decodes to nothing on its own (e.g. a special token) is neither
+                // returned nor treated as a break.
+                if (word === '') continue;
 
                 if (ignored) {
                     // The ignored token is not returned, but it still separates the tokens

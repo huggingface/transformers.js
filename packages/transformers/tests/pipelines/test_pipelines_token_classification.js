@@ -274,7 +274,18 @@ export default () => {
         "aggregation_strategy='simple' keeps a span across an interior special token predicted as O",
         async () => {
           // Raw predictions: 1:O 3:I-PER [SEP]:O 3:I-PER
-          const output = await pipe("1 3 [SEP] 3", { aggregation_strategy: "simple" });
+          const text = "1 3 [SEP] 3";
+
+          // The grouped output leaves the middle token out, so check it directly: it is the
+          // same [SEP] id the tokenizer appends, and the model's top label for it is O.
+          const inputs = pipe.tokenizer(text);
+          const ids = inputs.input_ids.tolist()[0];
+          expect(ids[3]).toBe(ids[ids.length - 1]);
+          const { logits } = await pipe.model(inputs);
+          const [o, per] = logits[0][3].data;
+          expect(o).toBeGreaterThan(per);
+
+          const output = await pipe(text, { aggregation_strategy: "simple" });
           const target = [{ entity_group: "PER", score: 0.5118127, word: "3 3" }];
           expect(output).toBeCloseToNested(target, 5);
         },
