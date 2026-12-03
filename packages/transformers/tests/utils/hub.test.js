@@ -25,14 +25,31 @@ describe("Hub", () => {
       expect(paths.remoteURL).toBe("https://models.example.com/org/model/at/refs%2Fpr%2F1/config.json");
     });
 
-    it("should use scoped Hugging Face token for request headers", () => {
+    it("restricts an unpaired session token to the official HTTPS origins", () => {
       const context = new AssetLoadingContext({ env: { hfToken: "scoped-token" } });
       const headers = context.getHeaders("https://huggingface.co/org/model/resolve/main/config.json");
 
       expect(headers.get("Authorization")).toBe("Bearer scoped-token");
+      for (const url of [
+        "https://hf.co:8443/file",
+        "https://huggingface.co.example/file",
+        "https://images.example/photo.jpg",
+        "https://audio.example/clip.wav",
+        "blob:https://hf.co/id",
+        "not a URL",
+      ]) {
+        expect(context.getHeaders(url).has("Authorization")).toBe(false);
+      }
     });
 
-    it("should authenticate only the configured custom Hub origin with an explicit token", () => {
+    it.each(["not a URL", "ftp://files.example"])("does not authorize an invalid custom endpoint: %s", (remoteHost) => {
+      const context = new AssetLoadingContext({ env: { hfToken: "scoped-token", remoteHost } });
+      expect(context.getHeaders(remoteHost).has("Authorization")).toBe(false);
+      expect(context.getHeaders("https://files.example/file").has("Authorization")).toBe(false);
+      expect(context.getHeaders("https://hf.co/file").get("Authorization")).toBe("Bearer scoped-token");
+    });
+
+    it("authenticates the official Hub and the exact custom origin with a paired token", () => {
       const context = new AssetLoadingContext({
         env: { hfToken: "scoped-token", remoteHost: "https://private-hub.example/api/" },
       });
@@ -43,6 +60,7 @@ describe("Hub", () => {
       const otherPortHeaders = context.getHeaders("https://private-hub.example:8443/api/org/model/config.json");
 
       expect(hubHeaders.get("Authorization")).toBe("Bearer scoped-token");
+      expect(context.getHeaders("https://hf.co/file").get("Authorization")).toBe("Bearer scoped-token");
       expect(externalHeaders.has("Authorization")).toBe(false);
       expect(downgradedHeaders.has("Authorization")).toBe(false);
       expect(otherPortHeaders.has("Authorization")).toBe(false);
@@ -60,6 +78,8 @@ describe("Hub", () => {
         expect(implicit.getHeaders("https://cdn.example/file").has("Authorization")).toBe(false);
         for (const host of ["huggingface.co", "hf.co"]) {
           expect(implicit.getHeaders(`https://${host}/file`).get("Authorization")).toBe("Bearer environment-token");
+          expect(implicit.getHeaders(`https://${host}:443/file`).get("Authorization")).toBe("Bearer environment-token");
+          expect(implicit.getHeaders(`https://${host}:8443/file`).has("Authorization")).toBe(false);
           expect(implicit.getHeaders(`http://${host}/file`).has("Authorization")).toBe(false);
         }
         env.hfToken = "environment-token";
