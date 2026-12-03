@@ -145,6 +145,8 @@ describe("local parsed decoding", () => {
       eos_token_id: tokenizer.encode("x")[0],
     });
     const parse = jest.spyOn(tokenizer, "parse_response");
+    const decode = jest.spyOn(tokenizer, "decode");
+    const batchDecode = jest.spyOn(tokenizer, "batch_decode");
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     const batch = [[{ role: "user", content: "a" }], [{ role: "user", content: "longer . prompt" }]];
 
@@ -160,6 +162,11 @@ describe("local parsed decoding", () => {
         [{ generated_text: [...batch[1], { role: "assistant", content: "two." }] }],
       ]);
       expect(warn).toHaveBeenCalledTimes(1);
+      expect(batchDecode).not.toHaveBeenCalled();
+      const displayDecodes = decode.mock.calls.flatMap(([, options], index) =>
+        options?.skip_special_tokens ? [decode.mock.results[index].value] : [],
+      );
+      expect(displayDecodes).toEqual(["user:longer. prompt<assistant>two.", "user:longer. prompt<assistant>"]);
     } finally {
       warn.mockRestore();
     }

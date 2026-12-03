@@ -189,23 +189,20 @@ export class TextGenerationPipeline
             })
         );
 
-        const decoded = this.tokenizer.batch_decode(outputTokenIds, {
-            skip_special_tokens: true,
-        });
+        // Response templates often delimit regions with special tokens, so parse the token IDs with them kept.
+        const parse = isChatInput && Boolean(this.tokenizer.response_template);
+        const displayOptions = { skip_special_tokens: true };
+        const decoded = parse ? null : this.tokenizer.batch_decode(outputTokenIds, displayOptions);
+        const prompt_length = text_inputs.input_ids.dims.at(-1);
 
         let promptLengths;
-        if (!return_full_text && text_inputs.input_ids.dims.at(-1) > 0) {
+        if (!parse && !return_full_text && prompt_length > 0) {
             promptLengths = this.tokenizer
-                .batch_decode(text_inputs.input_ids, {
-                    skip_special_tokens: true,
-                })
+                .batch_decode(text_inputs.input_ids, displayOptions)
                 .map((x) => x.length);
         }
 
-        // Response templates often delimit regions with special tokens, so parse the token IDs with them kept.
-        const parse = isChatInput && Boolean(this.tokenizer.response_template);
         const rows = parse ? /** @type {bigint[][]} */ (outputTokenIds.tolist()) : [];
-        const prompt_length = text_inputs.input_ids.dims.at(-1);
         const eos = parse
             ? [
                   this.model._prepare_generation_config(generation_kwargs.generation_config, {
@@ -217,14 +214,11 @@ export class TextGenerationPipeline
 
         /** @type {TextGenerationOutput[]} */
         const toReturn = Array.from({ length: texts.length }, (_) => []);
-        for (let i = 0; i < decoded.length; ++i) {
+        for (let i = 0; i < outputTokenIds.dims[0]; ++i) {
             const textIndex = Math.floor((i / outputTokenIds.dims[0]) * texts.length);
 
-            if (promptLengths) {
-                // Trim the decoded text to only include the generated part
-                decoded[i] = decoded[i].slice(promptLengths[textIndex]);
-            }
-            let message = /** @type {Record<string, any>} */ ({ role: 'assistant', content: decoded[i] });
+            const plainText = decoded?.[i].slice(promptLengths?.[textIndex]) ?? '';
+            let message = /** @type {Record<string, any>} */ ({ role: 'assistant', content: plainText });
             if (parse) {
                 // In a batch, rows that finish early keep generating until the longest row is done, so cut after the first EOS.
                 const end = rows[i].findIndex((id, j) => j >= prompt_length && eos.includes(Number(id)));
@@ -244,13 +238,17 @@ export class TextGenerationPipeline
                     // The model wrote something the template can't parse (e.g. a truncated tool call), so return the
                     // no-template output, cut at EOS like the parsed path.
                     logger.warn(`Could not parse the generated message; returning it as plain content. ${error}`);
-                    const plain = this.tokenizer.decode(row, { skip_special_tokens: true });
-                    message.content = plain.slice(promptLengths?.[textIndex]);
+                    const plain = this.tokenizer.decode(row, displayOptions);
+                    const promptLength =
+                        prompt_length > 0
+                            ? this.tokenizer.decode(text_inputs.input_ids[textIndex], displayOptions).length
+                            : 0;
+                    message.content = plain.slice(promptLength);
                 }
             }
             toReturn[textIndex].push(
                 /** @type {TextGenerationSingle} */ ({
-                    generated_text: isChatInput ? [.../** @type {Chat[]} */ (texts)[textIndex], message] : decoded[i],
+                    generated_text: isChatInput ? [.../** @type {Chat[]} */ (texts)[textIndex], message] : plainText,
                 }),
             );
         }
