@@ -197,9 +197,7 @@ export class TextGenerationPipeline
 
         let promptLengths;
         if (!parse && !return_full_text && prompt_length > 0) {
-            promptLengths = this.tokenizer
-                .batch_decode(text_inputs.input_ids, displayOptions)
-                .map((x) => x.length);
+            promptLengths = this.tokenizer.batch_decode(text_inputs.input_ids, displayOptions).map((x) => x.length);
         }
 
         const rows = parse ? /** @type {bigint[][]} */ (outputTokenIds.tolist()) : [];

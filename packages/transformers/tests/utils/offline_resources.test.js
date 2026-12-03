@@ -52,10 +52,7 @@ function pipeFor(tokenizer, suffix, config) {
       config,
       _prepare_generation_config: PreTrainedModel.prototype._prepare_generation_config,
       generate: async ({ input_ids }) => {
-        const rows = input_ids.tolist().map((row, index) => [
-          ...row,
-          ...tokenizer.encode(typeof suffix === "string" ? suffix : suffix[index]).map(BigInt),
-        ]);
+        const rows = input_ids.tolist().map((row, index) => [...row, ...tokenizer.encode(typeof suffix === "string" ? suffix : suffix[index]).map(BigInt)]);
         const width = Math.max(...rows.map((row) => row.length));
         const padded = rows.flatMap((row) => [...row, ...Array(width - row.length).fill(BigInt(tokenizer.pad_token_id))]);
         return new Tensor("int64", BigInt64Array.from(padded), [rows.length, width]);
@@ -153,19 +150,11 @@ describe("local parsed decoding", () => {
     try {
       const result = await pipe(batch, { generation_config: { eos_token_id: [stop, otherStop] } });
       expect(parse.mock.calls.map(([text]) => text)).toEqual(['<final>{"answer":"one ."}</final><stop>', "<final>two .</final><other-stop>"]);
-      expect(parse.mock.calls.map(([, { prefix }]) => prefix)).toEqual([
-        "\u0000".repeat("longer . prompt".length - 1) + "user:a<stop><assistant>",
-        "user:longer . prompt<stop><assistant>",
-      ]);
-      expect(result).toEqual([
-        [{ generated_text: [...batch[0], { role: "assistant", content: "", tool_calls: { answer: "one ." } }] }],
-        [{ generated_text: [...batch[1], { role: "assistant", content: "two." }] }],
-      ]);
+      expect(parse.mock.calls.map(([, { prefix }]) => prefix)).toEqual(["\u0000".repeat("longer . prompt".length - 1) + "user:a<stop><assistant>", "user:longer . prompt<stop><assistant>"]);
+      expect(result).toEqual([[{ generated_text: [...batch[0], { role: "assistant", content: "", tool_calls: { answer: "one ." } }] }], [{ generated_text: [...batch[1], { role: "assistant", content: "two." }] }]]);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(batchDecode).not.toHaveBeenCalled();
-      const displayDecodes = decode.mock.calls.flatMap(([, options], index) =>
-        options?.skip_special_tokens ? [decode.mock.results[index].value] : [],
-      );
+      const displayDecodes = decode.mock.calls.flatMap(([, options], index) => (options?.skip_special_tokens ? [decode.mock.results[index].value] : []));
       expect(displayDecodes).toEqual(["user:longer. prompt<assistant>two.", "user:longer. prompt<assistant>"]);
     } finally {
       warn.mockRestore();
