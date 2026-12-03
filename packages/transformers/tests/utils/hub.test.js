@@ -30,16 +30,19 @@ describe("Hub", () => {
       const headers = context.getHeaders("https://huggingface.co/org/model/resolve/main/config.json");
 
       expect(headers.get("Authorization")).toBe("Bearer scoped-token");
-      for (const url of [
-        "https://hf.co:8443/file",
-        "https://huggingface.co.example/file",
-        "https://images.example/photo.jpg",
-        "https://audio.example/clip.wav",
-        "blob:https://hf.co/id",
-        "not a URL",
-      ]) {
+      for (const url of ["https://huggingface.co.example/file", "https://images.example/photo.jpg", "https://audio.example/clip.wav", "blob:https://hf.co/id", "not a URL"]) {
         expect(context.getHeaders(url).has("Authorization")).toBe(false);
       }
+    });
+
+    it("requires an explicit pair for a non-default port on an official hostname", () => {
+      const remoteHost = "https://hf.co:8443";
+      const url = `${remoteHost}/file`;
+      const hfToken = "scoped-token";
+      const unpaired = new AssetLoadingContext({ env: { hfToken } });
+      const paired = new AssetLoadingContext({ env: { hfToken, remoteHost } });
+      expect(unpaired.getHeaders(url).has("Authorization")).toBe(false);
+      expect(paired.getHeaders(url).get("Authorization")).toBe("Bearer scoped-token");
     });
 
     it.each(["not a URL", "ftp://files.example"])("does not authorize an invalid custom endpoint: %s", (remoteHost) => {
