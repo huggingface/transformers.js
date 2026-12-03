@@ -1,5 +1,6 @@
 import { jest } from "@jest/globals";
 import { PreTrainedTokenizer } from "../../src/tokenization_utils.js";
+import { PreTrainedModel } from "../../src/models/modeling_utils.js";
 import { TextGenerationPipeline } from "../../src/pipelines/text-generation.js";
 import { Pipeline, prepareAudios } from "../../src/pipelines/_base.js";
 import { Tensor } from "../../src/utils/tensor.js";
@@ -14,8 +15,14 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function localTokenizer(response_template, prefix = "<assistant>") {
+function localTokenizer(response_template, prefix = "<assistant>", specialTokens = []) {
   const vocab = Object.fromEntries(Array.from({ length: 128 }, (_, i) => [String.fromCharCode(i), i]));
+  const added_tokens = specialTokens.map((content, index) => ({
+    id: 128 + index,
+    content,
+    special: true,
+    normalized: false,
+  }));
   return new PreTrainedTokenizer(
     {
       model: { type: "BPE", vocab, merges: [] },
@@ -23,7 +30,7 @@ function localTokenizer(response_template, prefix = "<assistant>") {
       decoder: { type: "Fuse" },
       post_processor: null,
       normalizer: null,
-      added_tokens: [],
+      added_tokens,
     },
     {
       clean_up_tokenization_spaces: true,
@@ -37,15 +44,18 @@ function localTokenizer(response_template, prefix = "<assistant>") {
 const argumentsTemplate = { start_anchor: "<assistant>", fields: { tool_calls: { open: "<tool>", close: "</tool>", content: "json" } } };
 const output = '<tool>{"arguments":"hello ."}</tool>';
 
-function pipeFor(tokenizer, suffix) {
+function pipeFor(tokenizer, suffix, config) {
   return new TextGenerationPipeline({
     task: "text-generation",
     tokenizer,
     model: {
-      _prepare_generation_config: () => ({ eos_token_id: [] }),
+      config,
+      _prepare_generation_config: PreTrainedModel.prototype._prepare_generation_config,
       generate: async ({ input_ids }) => {
-        const rows = input_ids.tolist().map((row) => [...row, ...tokenizer.encode(suffix).map(BigInt)]);
-        return new Tensor("int64", BigInt64Array.from(rows.flat()), [rows.length, rows[0].length]);
+        const rows = input_ids.tolist().map((row, index) => [...row, ...tokenizer.encode(typeof suffix === "string" ? suffix : suffix[index]).map(BigInt)]);
+        const width = Math.max(...rows.map((row) => row.length));
+        const padded = rows.flatMap((row) => [...row, ...Array(width - row.length).fill(BigInt(tokenizer.pad_token_id))]);
+        return new Tensor("int64", BigInt64Array.from(padded), [rows.length, width]);
       },
     },
   });
@@ -95,6 +105,18 @@ describe("local parsed decoding", () => {
     expect(result[0].generated_text.at(-1)).toEqual({ role: "assistant", content: "", tool_calls: { arguments: "hello ." } });
   });
 
+  it("parses generated tokens with an empty prefix when the chat prompt has no tokens", async () => {
+    const template = { start_anchor: "<assistant>", fields: { content: { open: "<final>", close: "</final>" } } };
+    const tokenizer = localTokenizer(template);
+    tokenizer.chat_template = "{% if false %}unused{% endif %}";
+    const parse = jest.spyOn(tokenizer, "parse_response");
+    const pipe = pipeFor(tokenizer, "<assistant><final>hello</final>");
+
+    const result = await pipe([{ role: "user", content: "test" }]);
+    expect(parse).toHaveBeenCalledWith("<assistant><final>hello</final>", expect.objectContaining({ prefix: "" }));
+    expect(result[0].generated_text.at(-1)).toEqual({ role: "assistant", content: "hello" });
+  });
+
   it.each([undefined, "custom"])("returns reusable batched histories and preserves explicit role %j", async (role) => {
     const template = { ...(role === undefined ? {} : { defaults: { role } }), start_anchor: "<assistant>", fields: { content: { open: "<final>", close: "</final>" } } };
     const pipe = pipeFor(localTokenizer(template), "<final>hello</final>");
@@ -109,6 +131,34 @@ describe("local parsed decoding", () => {
   it("keeps ordinary unparsed pipeline cleanup", async () => {
     const pipe = pipeFor(localTokenizer(undefined), "hello .");
     expect(await pipe("prompt", { return_full_text: false })).toEqual([{ generated_text: "hello." }]);
+  });
+
+  it("preserves each left-padded chat for parsing and trims parsed and fallback rows at generated EOS", async () => {
+    const template = { start_anchor: "<assistant>", fields: { tool_calls: { open: "<final>", close: "</final>", content: "json" } } };
+    const tokenizer = localTokenizer(template, "<stop><assistant>", ["\u0000", "<final>", "</final>", "<stop>", "<other-stop>"]);
+    const [stop] = tokenizer.encode("<stop>");
+    const [otherStop] = tokenizer.encode("<other-stop>");
+    const pipe = pipeFor(tokenizer, ['<final>{"answer":"one ."}</final><stop>extra', "<final>two .</final><other-stop>trailing"], {
+      eos_token_id: tokenizer.encode("x")[0],
+    });
+    const parse = jest.spyOn(tokenizer, "parse_response");
+    const decode = jest.spyOn(tokenizer, "decode");
+    const batchDecode = jest.spyOn(tokenizer, "batch_decode");
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const batch = [[{ role: "user", content: "a" }], [{ role: "user", content: "longer . prompt" }]];
+
+    try {
+      const result = await pipe(batch, { generation_config: { eos_token_id: [stop, otherStop] } });
+      expect(parse.mock.calls.map(([text]) => text)).toEqual(['<final>{"answer":"one ."}</final><stop>', "<final>two .</final><other-stop>"]);
+      expect(parse.mock.calls.map(([, { prefix }]) => prefix)).toEqual(["\u0000".repeat("longer . prompt".length - 1) + "user:a<stop><assistant>", "user:longer . prompt<stop><assistant>"]);
+      expect(result).toEqual([[{ generated_text: [...batch[0], { role: "assistant", content: "", tool_calls: { answer: "one ." } }] }], [{ generated_text: [...batch[1], { role: "assistant", content: "two." }] }]]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(batchDecode).not.toHaveBeenCalled();
+      const displayDecodes = decode.mock.calls.flatMap(([, options], index) => (options?.skip_special_tokens ? [decode.mock.results[index].value] : []));
+      expect(displayDecodes).toEqual(["user:longer. prompt<assistant>two.", "user:longer. prompt<assistant>"]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
