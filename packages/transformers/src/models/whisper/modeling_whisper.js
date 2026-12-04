@@ -200,6 +200,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
         const return_token_timestamps = generation_config.return_token_timestamps;
 
         // input_features shape: [batch=1, n_mels, total_frames]
+        // `num_frames` is the unpadded input length. When present, it bounds the
+        // timestamp-mode seek loop even if `input_features` was padded to a full segment.
         const input_features = inputs;
         const total_frames =
             generation_config.num_frames != null
@@ -331,6 +333,13 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                 segment_offset = seek_end - seek;
             }
 
+            if (segment_offset <= 0) {
+                throw new Error(
+                    `Whisper timestamp generation could not advance past frame ${seek}: ` +
+                        'the last complete segment ended at timestamp 0.00.',
+                );
+            }
+
             // Offset timestamp tokens by the current seek position so they're
             // monotonically increasing across segments. Cap at the maximum valid
             // timestamp token (30.00s = 1500 positions) to stay within the token vocab.
@@ -345,9 +354,6 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
             allTokens.push(...generated_tokens.slice(0, tokens_to_keep));
             if (seek_token_timestamps) {
                 allTokenTimestamps.push(...seek_token_timestamps.slice(0, tokens_to_keep));
-            }
-            if (segment_offset <= 0) {
-                segment_offset = seek_end - seek;
             }
             seek += segment_offset;
         }

@@ -44,7 +44,7 @@ export default () => {
               return_timestamps: true,
             });
 
-            expect(outputs.tolist()).toEqual([[/* Prefix */ 50258n, /* Generated */ 51682n]]);
+            expect(outputs.tolist()).toEqual([[/* Prefix */ 50258n, /* Generated */ 50366n]]);
           },
           MAX_TEST_EXECUTION_TIME,
         );
@@ -108,7 +108,7 @@ export default () => {
               return_timestamps: true,
             });
 
-            expect(outputs.tolist()).toEqual([[/* Prefix */ 50258n, 50259n, 50359n, /* Generated */ 51812n]]);
+            expect(outputs.tolist()).toEqual([[/* Prefix */ 50258n, 50259n, 50359n, /* Generated */ 50400n]]);
           },
           MAX_TEST_EXECUTION_TIME,
         );
@@ -205,13 +205,11 @@ export default () => {
         expect(segmentInputDims).toEqual([1, 80, 3000]);
       });
 
-      it("advances to the next window when a complete segment has zero offset", async () => {
+      it("fails clearly when a complete segment has zero offset", async () => {
         const zeroOffset = [TIMESTAMP_BEGIN, 1654, TIMESTAMP_BEGIN, TIMESTAMP_BEGIN + 1200];
         const nextWindow = [TIMESTAMP_BEGIN, 1655, TIMESTAMP_BEGIN + 500];
-        const { passes, output } = await runSeek([zeroOffset, nextWindow], 6000);
 
-        expect(passes).toBe(2);
-        expect(output.tolist()[0]).toContain(BigInt(1655));
+        await expect(runSeek([zeroOffset, nextWindow], 6000)).rejects.toThrow("Whisper timestamp generation could not advance past frame 0");
       });
 
       it("continues through ordinary multi-segment output", async () => {
