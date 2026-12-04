@@ -436,7 +436,7 @@ describe("Tensor operations", () => {
 
     it("should throw when normalized_shape has the wrong length", () => {
       const t1 = new Tensor("float32", [1, 2, 3, 4, 5, 6], [2, 3]);
-      // First element matches featureDim, but the shape is not 1D of that size.
+      // First entry matches featureDim, but [3, 3] has two entries when exactly one is required.
       expect(() => layer_norm(t1, [3, 3])).toThrow("`normalized_shape` must be a 1D array with shape `[input.dims[1]]`.");
     });
 

@@ -1285,8 +1285,9 @@ export function mean_pooling(last_hidden_state, attention_mask) {
 
 /**
  * Apply Layer Normalization for last certain number of dimensions.
- * @param {Tensor} input The input tensor
- * @param {number[]} normalized_shape input shape from an expected input of size
+ * @param {Tensor} input The input tensor. Must be 2D, i.e. of shape `[batch_size, feature_dim]`.
+ * @param {number[]} normalized_shape The shape of the dimensions to normalize over. Must be a 1D array
+ * equal to `[input.dims[1]]` (the feature dimension of the input).
  * @param {Object} options The options for the layer normalization
  * @param {number} [options.eps=1e-5] A value added to the denominator for numerical stability.
  * @returns {Tensor} The normalized tensor.
