@@ -132,6 +132,30 @@ async function getSession(
 }
 
 /**
+ * If creating a session failed because the runtime ran out of memory, returns an error
+ * that says which model file was being loaded and how to load a smaller one.
+ * @param {any} error The error thrown while creating the session.
+ * @param {string} fileName The name of the model file.
+ * @param {{dtype: string, device: string}} session_config The dtype and device of the session.
+ * @param {Uint8Array|string} buffer_or_path The model buffer or path.
+ * @returns {Error|null} The new error, or `null` if `error` is not an out-of-memory error.
+ * @private
+ */
+function outOfMemoryError(error, fileName, { dtype, device }, buffer_or_path) {
+    const message = String(error?.message ?? error);
+    if (!/bad_alloc|failed to allocate/i.test(message)) {
+        return null;
+    }
+    const size = buffer_or_path instanceof Uint8Array ? `, ${(buffer_or_path.byteLength / 1e9).toFixed(2)} GB` : '';
+    return new Error(
+        `Not enough memory to load the "${fileName}" model (dtype "${dtype}"${size}) on device "${device}". ` +
+            'Try a dtype with smaller weights, such as "fp16" or "q8", if the model provides one. ' +
+            `Original error: ${message}`,
+        { cause: error },
+    );
+}
+
+/**
  * Helper function to create multiple InferenceSession objects.
  *
  * @param {string} pretrained_model_name_or_path The path to the directory containing the model file.
@@ -154,7 +178,12 @@ export async function constructSessions(pretrained_model_name_or_path, names, op
                     cache_config,
                     name,
                 );
-                const session = await createInferenceSession(buffer_or_path, session_options, session_config);
+                let session;
+                try {
+                    session = await createInferenceSession(buffer_or_path, session_options, session_config);
+                } catch (error) {
+                    throw outOfMemoryError(error, names[name], session_config, buffer_or_path) ?? error;
+                }
                 return [name, session];
             }),
         ),
