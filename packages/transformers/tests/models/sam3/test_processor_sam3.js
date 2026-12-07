@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AutoProcessor, RawImage, Tensor } from "../../../src/transformers.js";
+import { AutoProcessor, RawImage, Sam3Processor, Tensor } from "../../../src/transformers.js";
 
 export default () => {
   it("prepares image and text pairs and returns the matching instance masks", async () => {
@@ -76,5 +76,68 @@ export default () => {
     expect(first.scores).toBeCloseToNested([0.98201376, 0.8807971], 6);
     expect(second.scores).toEqual(first.scores);
     expect(second.masks).toHaveLength(2);
+  });
+
+  describe("post_process_instance_segmentation", () => {
+    const processor = new Sam3Processor({}, {}, null);
+    const outputs = {
+      pred_logits: new Tensor("float32", [4, -4], [2, 1]),
+      pred_boxes: new Tensor("float32", [0, 0.5, 1, 1, 0, 0, 1, 1], [2, 1, 4]),
+      pred_masks: new Tensor("float32", [4, -4, 4, -4], [2, 1, 1, 2]),
+      presence_logits: new Tensor("float32", [4, 4], [2, 1]),
+    };
+
+    it.each([
+      ["an array-like object", { 0: [2, 3], 1: [2, 3], length: 2 }],
+      ["a different batch length", [[2, 3]]],
+    ])("rejects target_sizes with %s", (_, target_sizes) => {
+      expect(() => processor.post_process_instance_segmentation(outputs, { target_sizes })).toThrow("target_sizes must be null or an array with one [height, width] pair per image");
+    });
+
+    it.each([
+      ["a null pair", [[2, 3], null]],
+      ["an undefined pair", [[2, 3], undefined]],
+      ["a missing pair", Array(2).fill([2, 3], 0, 1)],
+      ["an empty pair", [[2, 3], []]],
+      [
+        "an oversized pair",
+        [
+          [2, 3],
+          [2, 3, 4],
+        ],
+      ],
+      ["a missing width", [[2, 3], Array(2).fill(2, 0, 1)]],
+      [
+        "a zero height",
+        [
+          [2, 3],
+          [0, 3],
+        ],
+      ],
+      [
+        "a fractional width",
+        [
+          [2, 3],
+          [2, 1.5],
+        ],
+      ],
+    ])("rejects %s even for an image with no matches", (_, target_sizes) => {
+      expect(() => processor.post_process_instance_segmentation(outputs, { target_sizes })).toThrow("target_sizes[1] must be a [height, width] pair of positive integers");
+    });
+
+    it.each(["pred_logits", "pred_boxes", "pred_masks", "presence_logits"])("rejects float16 %s", (name) => {
+      const { size, dims } = outputs[name];
+      const float16 = new Tensor("float16", new Uint16Array(size).fill(0x4400), dims);
+      expect(() => processor.post_process_instance_segmentation({ ...outputs, [name]: float16 })).toThrow(`${name} must be a float32 tensor`);
+    });
+
+    it.each([undefined, null])("keeps model-resolution masks when target_sizes is %s", (target_sizes) => {
+      const semantic_seg = new Tensor("float16", new Uint16Array(2), [2, 1, 1, 1]);
+      const [matches, noMatches] = processor.post_process_instance_segmentation({ ...outputs, presence_logits: null, semantic_seg }, { target_sizes });
+      expect(matches.scores).toBeCloseToNested([0.98201376], 6);
+      expect(matches.boxes).toEqual([[0, 0.5, 1, 1]]);
+      expect(matches.masks.map((mask) => mask.tolist())).toEqual([[[1, 0]]]);
+      expect(noMatches).toEqual({ scores: [], boxes: [], masks: [] });
+    });
   });
 };
