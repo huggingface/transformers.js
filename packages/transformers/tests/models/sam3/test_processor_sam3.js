@@ -91,7 +91,8 @@ export default () => {
       ["an array-like object", { 0: [2, 3], 1: [2, 3], length: 2 }],
       ["a different batch length", [[2, 3]]],
     ])("rejects target_sizes with %s", (_, target_sizes) => {
-      expect(() => processor.post_process_instance_segmentation(outputs, { target_sizes })).toThrow("target_sizes must be null or an array with one [height, width] pair per image");
+      const run = () => processor.post_process_instance_segmentation(outputs, { target_sizes });
+      expect(run).toThrow("target_sizes must be null or an array with one [height, width] pair per image");
     });
 
     it.each([
@@ -122,7 +123,8 @@ export default () => {
         ],
       ],
     ])("rejects %s even for an image with no matches", (_, target_sizes) => {
-      expect(() => processor.post_process_instance_segmentation(outputs, { target_sizes })).toThrow("target_sizes[1] must be a [height, width] pair of positive integers");
+      const run = () => processor.post_process_instance_segmentation(outputs, { target_sizes });
+      expect(run).toThrow("target_sizes[1] must be a [height, width] pair of positive integers");
     });
 
     it.each(["pred_logits", "pred_boxes", "pred_masks", "presence_logits"])("rejects float16 %s", (name) => {
