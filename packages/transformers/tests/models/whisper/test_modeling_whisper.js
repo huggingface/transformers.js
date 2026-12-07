@@ -165,9 +165,13 @@ export default () => {
 
     // Helper function to stub `super.generate`, returning a new KV cache for every seek pass.
     // A supplied cache is updated in place and handed back as the same object, so mirror that here.
+    // `undisposed_at_call` records, at the start of each call, how many earlier caches were not yet disposed.
+    let undisposed_at_call;
     function mockSuperGenerate(generated = [100n, 200n]) {
       const caches = [];
+      undisposed_at_call = [];
       jest.spyOn(PreTrainedModel.prototype, "generate").mockImplementation(async (params) => {
+        undisposed_at_call.push(caches.filter((cache) => cache !== params.past_key_values && cache.dispose.mock.calls.length === 0).length);
         const tokens = [...init_tokens.map(BigInt), ...generated, BigInt(eos_token_id)];
         const sequences = new Tensor("int64", tokens, [1, tokens.length]);
         if (!params.generation_config.return_dict_in_generate) return sequences;
@@ -198,6 +202,25 @@ export default () => {
         for (const cache of caches) {
           expect(cache.dispose).toHaveBeenCalledTimes(1);
         }
+        // Each pass's cache is freed before the next pass starts
+        expect(undisposed_at_call).toEqual([0, 0]);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "disposes the KV cache of a seek pass when token timestamp extraction fails",
+      async () => {
+        const caches = mockSuperGenerate();
+        const model = createModel();
+        model._extract_token_timestamps = () => {
+          throw new Error("DTW failed");
+        };
+
+        await expect(model.generate({ inputs, decoder_input_ids: init_tokens, return_timestamps: true, return_token_timestamps: true })).rejects.toThrow("DTW failed");
+
+        expect(caches).toHaveLength(1);
+        expect(caches[0].dispose).toHaveBeenCalledTimes(1);
       },
       MAX_TEST_EXECUTION_TIME,
     );
@@ -268,13 +291,16 @@ export default () => {
         MAX_TEST_EXECUTION_TIME,
       );
 
-      it(
-        "returns the KV cache when the caller requests return_dict_in_generate",
-        async () => {
+      it.each([
+        ["as an argument", { return_dict_in_generate: true }],
+        ["in generation_config", { generation_config: { return_dict_in_generate: true } }],
+      ])(
+        "returns the KV cache when the caller requests return_dict_in_generate %s",
+        async (_, request) => {
           const caches = mockSuperGenerate();
           const model = createModel();
 
-          const output = await model.generate({ inputs: segment, decoder_input_ids: init_tokens, return_timestamps: true, return_token_timestamps: true, max_new_tokens: 4, return_dict_in_generate: true });
+          const output = await model.generate({ inputs: segment, decoder_input_ids: init_tokens, return_timestamps: true, return_token_timestamps: true, max_new_tokens: 4, ...request });
 
           expect(caches).toHaveLength(1);
           expect(output.past_key_values).toBe(caches[0]);
