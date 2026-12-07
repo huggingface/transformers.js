@@ -45,11 +45,12 @@ export class Sam3Model extends Sam3PreTrainedModel {
 
     /**
      * Predict masks, boxes and scores for each image and text pair.
+     * Pass exactly one of `pixel_values` or `vision_features`, and exactly one of `input_ids` or `text_features`.
      * Features computed inside this call are released after inference if they reside on the GPU.
      * Features supplied by the caller can be reused across calls.
      * @param {Object} inputs
-     * @param {Tensor} [inputs.pixel_values] Preprocessed images, required unless vision features are provided.
-     * @param {Tensor} [inputs.input_ids] Token IDs, required unless text features are provided.
+     * @param {Tensor} [inputs.pixel_values] Preprocessed images from `Sam3Processor`.
+     * @param {Tensor} [inputs.input_ids] Token IDs from `Sam3Processor`.
      * @param {Tensor} inputs.attention_mask Attention mask for the text prompt. If using cached text features, pass
      * the same attention mask used to compute them.
      * @param {Record<string, Tensor>} [inputs.vision_features] Cached features from `get_image_features`.
@@ -57,6 +58,13 @@ export class Sam3Model extends Sam3PreTrainedModel {
      * @returns {Promise<Sam3ImageSegmentationOutput>} Raw detector outputs.
      */
     async forward({ pixel_values, input_ids, attention_mask, vision_features, text_features }) {
+        if ((pixel_values == null) === (vision_features == null)) {
+            throw new Error('You must specify exactly one of pixel_values or vision_features');
+        }
+        if ((input_ids == null) === (text_features == null)) {
+            throw new Error('You must specify exactly one of input_ids or text_features');
+        }
+
         const owned_features = [];
         try {
             if (vision_features == null) {

@@ -1,3 +1,4 @@
+import { jest } from "@jest/globals";
 import { AutoModel, AutoProcessor, RawImage } from "../../../src/transformers.js";
 import { DEFAULT_MODEL_OPTIONS, MAX_MODEL_DISPOSE_TIME, MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME } from "../../init.js";
 
@@ -54,9 +55,38 @@ export default () => {
         const text_features = await model.get_text_features(cat);
         expect(freshCat.pred_masks.tolist()).not.toEqual(outputs.pred_masks.tolist());
         expectSamePredictions(await model({ pixel_values: newCat.pixel_values, text_features, attention_mask: cat.attention_mask }), freshCat);
+        expectSamePredictions(await model({ vision_features, text_features, attention_mask: cat.attention_mask }), outputs);
       },
       MAX_TEST_EXECUTION_TIME,
     );
+
+    describe("input validation", () => {
+      let pixel_values, input_ids, attention_mask, vision_features, text_features;
+
+      beforeAll(async () => {
+        const image = new RawImage(new Uint8Array(28 * 28 * 3), 28, 28, 3);
+        ({ pixel_values, input_ids, attention_mask } = await processor(image, "cat"));
+        [vision_features, text_features] = await Promise.all([model.get_image_features({ pixel_values }), model.get_text_features({ input_ids, attention_mask })]);
+      }, MAX_TEST_EXECUTION_TIME);
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      it.each([
+        ["both image inputs", () => ({ pixel_values, vision_features, input_ids }), "pixel_values or vision_features"],
+        ["neither image input", () => ({ input_ids }), "pixel_values or vision_features"],
+        ["both text inputs", () => ({ pixel_values, input_ids, text_features }), "input_ids or text_features"],
+        ["neither text input", () => ({ pixel_values }), "input_ids or text_features"],
+      ])("rejects %s before running either encoder", async (_, inputs, pair) => {
+        const imageEncoder = jest.spyOn(model, "get_image_features");
+        const textEncoder = jest.spyOn(model, "get_text_features");
+
+        await expect(model({ ...inputs(), attention_mask })).rejects.toThrow(`You must specify exactly one of ${pair}`);
+        expect(imageEncoder).not.toHaveBeenCalled();
+        expect(textEncoder).not.toHaveBeenCalled();
+      });
+    });
 
     afterAll(async () => {
       await model?.dispose();
