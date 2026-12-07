@@ -308,7 +308,11 @@ describe("Logits Processors", () => {
     it("does not keep a second token for beam sampling", async () => {
       const sampler = LogitsSampler.getSampler({ do_sample: true, num_beams: 2, top_k: 0, top_p: 1e-6 });
       const samples = await sampler(make_scores({ 10: 0.4, 11: 0.3, 12: 0.2, 13: 0.1 }));
-      expect(samples.map(([token_id]) => Number(token_id))).toEqual([10, 10]);
+      // A log probability of 0 shows that token 10 was the only candidate.
+      expect(samples).toEqual([
+        [10n, 0],
+        [10n, 0],
+      ]);
     });
 
     it("throws if there is no score to sample from", async () => {
