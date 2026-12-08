@@ -21,10 +21,11 @@ import { SUPPORTED_TASKS, TASK_ALIASES } from '../../pipelines/index.js';
  * @param {import('../devices.js').DeviceType|Record<string, import('../devices.js').DeviceType>} [options.device=null] - Override device
  * @param {string} [options.model_file_name=null] - Override the model file name (excluding .onnx suffix)
  * @param {Partial<import('../../env.js').TransformersEnvironmentSession>} [options.env={}] Session-scopable environment overrides.
+ * @param {typeof import('./get_processor_files.js').get_processor_files} [discoverProcessorFiles] Processor discovery used during pipeline startup.
  * @returns {Promise<string[]>} Array of file paths that will be loaded
  * @throws {Error} If the task is not supported
  */
-export async function get_pipeline_files(task, modelId, options = {}) {
+export async function get_pipeline_files(task, modelId, options = {}, discoverProcessorFiles = undefined) {
     // Apply task aliases
     task = TASK_ALIASES[task] ?? task;
 
@@ -44,11 +45,15 @@ export async function get_pipeline_files(task, modelId, options = {}) {
     const include_tokenizer = type !== 'audio' && type !== 'image';
     const include_processor = type !== 'text';
 
-    const files = await get_files(modelId, {
-        ...options,
-        include_tokenizer,
-        include_processor,
-    });
+    const files = await get_files(
+        modelId,
+        {
+            ...options,
+            include_tokenizer,
+            include_processor,
+        },
+        discoverProcessorFiles,
+    );
 
     // When loading multimodal models via the text-generation pipeline,
     // only load the sessions needed for text generation (embed_tokens, decoder_model_merged)

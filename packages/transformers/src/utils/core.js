@@ -105,20 +105,31 @@ export function dispatchCallback(progress_callback, data) {
 export class DefaultProgressCallback extends Callable {
     /**
      * @param {ProgressCallback} callback The original callback.
-     * @param {FilesLoadingMap} files_loading Mutable map storing per-file progress.
+     * @param {FilesLoadingMap} [files_loading] Mutable map storing per-file progress. If omitted, buffer events until file sizes are known.
      */
-    constructor(callback, files_loading) {
+    constructor(callback, files_loading = null) {
         super();
         this.callback = callback;
         this.files_loading = files_loading;
+        this.pending = [];
         /** @type {Map<string, Promise<string|Uint8Array|null>>} Pending and completed file loads, used to deduplicate work within a single pipeline() call. */
         this.loads = new Map();
+    }
+
+    /** @param {FilesLoadingMap} files_loading Initial byte totals for this pipeline's files. */
+    setFileTotals(files_loading) {
+        this.files_loading = files_loading;
+        for (const event of this.pending.splice(0)) this._call(event);
     }
 
     /**
      * @param {ProgressInfo} info
      */
     _call(info) {
+        if (!this.files_loading) {
+            this.pending.push(info);
+            return;
+        }
         if (info.status === 'progress') {
             this.files_loading[info.file] = {
                 loaded: info.loaded,

@@ -42,6 +42,43 @@ export default () => {
         }
       });
 
+      it("completes progress for both concurrent startups and reports lazy alignment separately", async () => {
+        const cache_dir = await mkdtemp(join(tmpdir(), "cohere-progress-"));
+        const fetch = async (url) => {
+          const file = new URL(url).pathname.split("/resolve/main/")[1];
+          const data = await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url));
+          return new Response(data, { headers: { "content-length": String(data.length) } });
+        };
+        const options = { dtype: "fp32", cache_dir, env: { fetch, allowLocalModels: false } };
+        try {
+          await Promise.all(
+            [0, 1].map(async (index) => {
+              const events = [];
+              const asr = await pipeline(PIPELINE_ID, "test/concurrent-cohere", { ...options, progress_callback: (e) => events.push(e) });
+              try {
+                expect(events.filter((e) => e.file === "config.json" && e.status === "done")).toHaveLength(1);
+                expect(events.filter((e) => e.status === "progress_total").at(-1).progress).toBe(100);
+                if (index !== 0) return;
+                events.length = 0;
+                const result = await asr(new Float32Array(4000), { return_timestamps: "word" });
+                expect(result.chunks).toHaveLength(2);
+                expect(
+                  events
+                    .filter((e) => e.status === "done")
+                    .map((e) => e.file)
+                    .sort(),
+                ).toEqual(["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"]);
+                expect(events.some((e) => e.status === "progress_total")).toBe(false);
+              } finally {
+                await asr.dispose();
+              }
+            }),
+          );
+        } finally {
+          await rm(cache_dir, { recursive: true, force: true });
+        }
+      });
+
       it("resolves the prompt slots without tokenizing the template", () => {
         const processor = pipe.processor;
         expect(processor.get_decoder_prompt_ids("en")).toEqual([13764, 7, 4, 5, 221, 62]);

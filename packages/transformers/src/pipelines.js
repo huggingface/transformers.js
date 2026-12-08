@@ -51,6 +51,7 @@ import {
     ImageFeatureExtractionPipeline,
 } from './pipelines/index.js';
 import { get_pipeline_files } from './utils/model_registry/get_pipeline_files.js';
+import { get_startup_processor_files } from './utils/model_registry/get_processor_files.js';
 import { get_file_metadata } from './utils/model_registry/get_file_metadata.js';
 
 /**
@@ -148,18 +149,23 @@ export async function pipeline(
 
     // Load the config once for both discovery and construction. Aggregate progress
     // needs the file sizes from discovery, so replay config events once those are known.
-    const configEvents = [];
+    const startupProgress = progress_callback ? new DefaultProgressCallback(progress_callback) : undefined;
     const resolvedConfig =
         config ??
         (await AutoConfig.from_pretrained(model, {
             ...load_options,
-            progress_callback: progress_callback ? (event) => configEvents.push(event) : undefined,
+            progress_callback: startupProgress,
         }));
-    const expected_files = await get_pipeline_files(task, model, {
-        ...load_options,
-        config: resolvedConfig,
-        include_optional_files: false,
-    });
+    const expected_files = await get_pipeline_files(
+        task,
+        model,
+        {
+            ...load_options,
+            config: resolvedConfig,
+            include_optional_files: false,
+        },
+        (id, options) => get_startup_processor_files(id, options, startupProgress),
+    );
 
     /** @type {import('./utils/core.js').FilesLoadingMap} */
     let files_loading = {};
@@ -185,14 +191,12 @@ export async function pipeline(
 
     const pretrainedOptions = {
         ...load_options,
-        progress_callback: progress_callback
-            ? new DefaultProgressCallback(progress_callback, files_loading)
-            : undefined,
+        progress_callback: startupProgress,
         subfolder,
         use_external_data_format,
         session_options,
     };
-    for (const event of configEvents) pretrainedOptions.progress_callback(event);
+    startupProgress?.setFileTotals(files_loading);
 
     // Determine which components to load based on the expected files
     const hasTokenizer = expected_files.includes('tokenizer.json');
