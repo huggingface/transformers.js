@@ -124,10 +124,14 @@ function lastPrintableSpace(text, streamer) {
         true;
     if (!clean_up) return text.lastIndexOf(' ');
 
+    // An incomplete UTF-8 character can still disappear (e.g. a split BOM).
+    if (text.endsWith('\uFFFD')) text = text.slice(0, -1);
+
     // Adjacent spaces and apostrophes may disappear in chained cleanup. A lone
-    // "n" may become "n't". Other visible characters, including emoji and code
-    // symbols, establish the boundary just as a letter does.
+    // "n" may become "n't". An opening quote followed by two letters is past
+    // every incomplete contraction prefix, including "'v" and "'r".
     for (let i = text.lastIndexOf(' '); i >= 0; i = text.lastIndexOf(' ', i - 1)) {
+        if (text[i + 1] === "'" && /^'\p{L}{2}/u.test(text.slice(i + 1))) return i;
         const next = text[i + (text[i + 1] === 'n' ? 2 : 1)];
         if (next && next !== ' ' && next !== "'") return i;
         if (i === 0) break;

@@ -526,7 +526,7 @@ describe("Streamers", () => {
   });
 
   describe("incremental decoding", () => {
-    it.each(["hello 😀 😀 😀", "code = { [ ("])("streams completed words before symbols in %s", async (text) => {
+    it.each(["hello 😀 😀 😀", "code = { [ (", "say 'one' 'two' 'three'", "hello 'quoted'"])("streams completed words before end in %s", async (text) => {
       const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
       const chunks = [];
       const options = { clean_up_tokenization_spaces: true };
@@ -552,9 +552,11 @@ describe("Streamers", () => {
       expect(chunks.join("")).toBe("hello world");
     });
 
-    it("withholds consecutive spaces that Llama cleanup can still remove", async () => {
+    it.each([
+      ["consecutive spaces before an apostrophe", [940n, 35n, 35n, 42n, 35n, 118n]],
+      ["a split UTF-8 BOM before a period", [940n, 29871n, 242n, 190n, 194n, 29889n]],
+    ])("withholds spaces that Llama cleanup can still remove: %s", async (_, ids) => {
       const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
-      const ids = [940n, 35n, 35n, 42n, 35n, 118n];
       const chunks = [];
       const options = { clean_up_tokenization_spaces: true };
       const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => chunks.push(chunk) });
