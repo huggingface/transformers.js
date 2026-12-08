@@ -13,7 +13,7 @@ import { Tensor, mean_pooling, quantize_embeddings, stack } from '../utils/tenso
 
 /**
  * @typedef {Object} FeatureExtractionPipelineOptions Parameters specific to feature extraction pipelines.
- * @property {'none'|'mean'|'cls'|'first_token'|'eos'|'last_token'} [pooling="none"] The pooling method to use. `eos` and `last_token` select the last attended token in each sequence, or the last column for a fully masked sequence.
+ * @property {'none'|'mean'|'cls'|'first_token'|'eos'|'last_token'} [pooling="none"] The pooling method to use.
  * @property {boolean} [normalize=false] Whether to normalize the embeddings in the last dimension.
  * @property {boolean} [quantize=false] Whether to quantize the embeddings.
  * @property {'binary'|'ubinary'} [precision='binary'] The precision to use for quantization.
