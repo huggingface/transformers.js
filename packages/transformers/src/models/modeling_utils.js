@@ -720,9 +720,12 @@ export class PreTrainedModel extends Callable {
      * @returns {{inputs_tensor: Tensor, model_inputs: Record<string, Tensor> & {past_key_values?: DynamicCache}, model_input_name: string}} The model-specific inputs for generation.
      */
     _prepare_model_inputs({ inputs, bos_token_id, model_kwargs }) {
-        const model_inputs = pick(model_kwargs, this._multimodal_generation_config()
-            ? [...this.forward_params, 'inputs_embeds', 'rope_deltas']
-            : this.forward_params);
+        const model_inputs = pick(
+            model_kwargs,
+            this._multimodal_generation_config()
+                ? [...this.forward_params, 'inputs_embeds', 'rope_deltas']
+                : this.forward_params,
+        );
         const input_name = this.main_input_name;
         if (input_name in model_inputs) {
             if (inputs) {
@@ -2086,39 +2089,6 @@ async function generic_text_to_text_forward(
                 // @ts-ignore
                 const { image_grid_thw, video_grid_thw } = kwargs;
                 [position_ids] = self.get_rope_index(input_ids, image_grid_thw, video_grid_thw, attention_mask);
-||||||| cf3316dd
-    if (!inputs_embeds) {
-        // 1. Extract the text embeddings.
-        inputs_embeds = await self.encode_text({ input_ids, ...kwargs });
-
-        // 2. Possibly, merge text and modality values
-        const modality_values = pick(kwargs, modality_input_names);
-        if (Object.values(modality_values).some((x) => x != null)) {
-            if (input_ids.dims[1] !== 1) {
-                const modality_features = await encode_function({
-                    // Pass the modality values under its expected key.
-                    // The caller knows whether this is audio or image.
-                    ...modality_values,
-                    ...kwargs,
-                });
-                ({ inputs_embeds, attention_mask } = merge_function({
-                    [modality_output_name]: modality_features,
-                    inputs_embeds,
-                    input_ids,
-                    attention_mask,
-                }));
-            } else if (past_key_values && input_ids.dims[1] === 1) {
-                // This branch handles the cache case.
-                const target_length = input_ids.dims[1]; // always 1
-                const past_length = past_key_values.get_seq_length();
-
-                attention_mask = cat(
-                    [
-                        ones([input_ids.dims[0], past_length]),
-                        attention_mask.slice(null, [attention_mask.dims[1] - target_length, attention_mask.dims[1]]),
-                    ],
-                    1,
-                );
             }
         }
 
