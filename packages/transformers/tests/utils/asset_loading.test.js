@@ -709,6 +709,29 @@ describe("Internal asset loading", () => {
     }
   });
 
+  it.each([200, 206])("refreshes fetch-backed local metadata and cancels the %i response body", async (status) => {
+    Object.assign(env, { useFS: false, allowLocalModels: true, allowRemoteModels: false });
+    const file = "onnx/model.onnx";
+    for (const size of [802, 804]) {
+      const cancel = jest.fn();
+      const headers = status === 206 ? { "content-range": `bytes 0-0/${size}`, "content-length": "1" } : { "content-length": String(size) };
+      env.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status, headers }));
+      expect(await get_file_metadata(MODEL, file)).toMatchObject({ exists: true, size, fromCache: false });
+      const [url, init] = env.fetch.mock.calls.at(-1);
+      expect(url).toBe(`/models/${MODEL}/${file}`);
+      expect(init).toMatchObject({ method: "GET", cache: "no-store" });
+      expect(init.headers.get("Range")).toBe("bytes=0-0");
+      expect(cancel).toHaveBeenCalledTimes(1);
+    }
+    expect(env.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes an empty fetch-backed local file from an unsatisfied first-byte range", async () => {
+    Object.assign(env, { useFS: false, allowLocalModels: true, allowRemoteModels: false });
+    env.fetch.mockResolvedValue(new Response(null, { status: 416, headers: { "content-range": "bytes */0" } }));
+    expect(await get_file_metadata(MODEL, "empty.txt")).toMatchObject({ exists: true, size: 0, fromCache: false });
+  });
+
   it("reuses an existing loading context for metadata requests", async () => {
     const fetch = env.fetch;
     fetch.mockResolvedValue(new Response("x", { status: 206, headers: { "content-range": "bytes 0-0/42" } }));
