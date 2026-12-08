@@ -1,8 +1,11 @@
 // Keep just the classes used by this transcript.
-function compactFrames(logProbs, classes) {
-    const [, count, vocab] = logProbs.dims;
-    const data = logProbs.to('float32').data;
-    return Array.from({ length: count }, (_, t) => Float32Array.from(classes, (id) => data[t * vocab + id]));
+export function compactRow({ word_timestamp_logits, word_boundary_logits }, classes) {
+    const [, count, vocab] = word_timestamp_logits.dims;
+    const data = word_timestamp_logits.to('float32').data;
+    const frames = Array.from({ length: count }, (_, t) => Float32Array.from(classes, (id) => data[t * vocab + id]));
+    // Copy boundary scores too: the caller can release all encoder outputs immediately.
+    const boundary = Float32Array.from(word_boundary_logits.to('float32').data);
+    return { frames, boundary };
 }
 
 function minFrames(labels) {
@@ -11,9 +14,9 @@ function minFrames(labels) {
 
 // Viterbi over alternating blank/label states. A skip of two states is
 // legal only between different labels; store the chosen step for backtracking.
-function alignFrames(frames, labels, blank, freeFrames = 0) {
+function alignFrames(frames, labels, blank, openEnd = false) {
     const states = 2 * labels.length + 1;
-    const count = frames.length + freeFrames;
+    const count = frames.length;
     const steps = new Uint8Array(count * states);
     let previous = new Float32Array(states).fill(-Infinity);
     let current = new Float32Array(states);
@@ -24,12 +27,18 @@ function alignFrames(frames, labels, blank, freeFrames = 0) {
             let step = 0;
             if (s && previous[s - 1] > previous[s]) step = 1;
             if (s > 1 && id !== blank && id !== labels[(s >> 1) - 1] && previous[s - 2] > previous[s - step]) step = 2;
-            current[s] = previous[s - step] + (frames[t]?.[id] ?? 0);
+            current[s] = previous[s - step] + frames[t][id];
             steps[t * states + s] = step;
         }
         [previous, current] = [current, previous];
     }
     let s = previous[states - 1] > previous[states - 2] ? states - 1 : states - 2;
+    if (openEnd) {
+        // A suffix of zero-cost frames can finish from any reachable state.
+        // Backtrack directly from the best one instead of materializing that suffix.
+        s = 0;
+        for (let i = 1; i < states; ++i) if (previous[i] >= previous[s]) s = i;
+    }
     const path = new Int32Array(count);
     for (let t = count - 1; t >= 0; --t) {
         path[t] = s % 2 ? labels[s >> 1] : blank;
@@ -68,10 +77,16 @@ function alignChunks(chunks, labels, blank) {
     for (let cut = 1; cut <= chunks.length && spans.length < labels.length; ++cut) {
         const last = Math.min(cut + 2, chunks.length);
         const frames = chunks.slice(first, last).flat();
-        const targets = labels.slice(spans.length, last === chunks.length ? undefined : spans.length + frames.length);
-        const required = minFrames(targets);
-        const free = last < chunks.length || frames.length < required ? required : 0;
-        const path = alignFrames(frames, targets, blank, free);
+        // At most one label per real frame, with an extra blank between repeats.
+        let stop = spans.length;
+        let required = 0;
+        while (stop < labels.length) {
+            required += stop > spans.length && labels[stop] === labels[stop - 1] ? 2 : 1;
+            if (required > frames.length) break;
+            ++stop;
+        }
+        const targets = labels.slice(spans.length, stop);
+        const path = alignFrames(frames, targets, blank, last < chunks.length || stop < labels.length);
         const end = chunks.slice(first, cut).reduce((sum, chunk) => sum + chunk.length, 0);
         if (cut < chunks.length && (path[end - 1] !== blank || path[end] !== blank)) continue;
         for (const [s, e] of spansFromPath(path, end, blank)) spans.push([offset + s, offset + e]);
@@ -127,29 +142,25 @@ function refine(anchors, boundary, config) {
 }
 
 /**
- * @typedef {{ chunks: {text: string, timestamp: [number, number]}[], unaligned?: {text: string, index: number}[], error?: string }} WordAlignment
+ * @typedef {{ chunks: {text: string, timestamp: [number, number]}[], unaligned_words?: {text: string, index: number}[], alignment_error?: string }} WordAlignment
  */
 
 /** @returns {WordAlignment} */
-export function timeWords(words, rows, blank, config, secondsPerFrame, refineBoundaries) {
-    const labels = words.flatMap((word) => word.labels);
+export function timeWords({ words, labels }, rows, config, secondsPerFrame, refineBoundaries) {
     const timedWords = [];
     if (!labels.length) return { chunks: [] };
-    const classes = [...new Set([blank, ...labels])];
-    const indices = new Map(classes.map((id, i) => [id, i]));
-    const frames = rows.map((row) => compactFrames(row.word_timestamp_logits, classes));
     const spans = alignChunks(
-        frames,
-        labels.map((id) => indices.get(id)),
+        rows.map((row) => row.frames),
+        labels,
         0,
     );
     const starts = [];
     const ends = [];
     let length = 0;
     const stride = config.subsampling_factor;
-    for (const [i, row] of rows.entries()) {
-        const end = length + row.word_boundary_logits.dims[1];
-        for (let t = 0; t < frames[i].length; ++t) {
+    for (const row of rows) {
+        const end = length + row.boundary.length / 2;
+        for (let t = 0; t < row.frames.length; ++t) {
             starts.push(length + t * stride);
             ends.push(Math.min(end, length + (t + 1) * stride));
         }
@@ -182,7 +193,7 @@ export function timeWords(words, rows, blank, config, secondsPerFrame, refineBou
         const boundary = new Float32Array(length * 2);
         let offset = 0;
         for (const row of rows) {
-            const data = row.word_boundary_logits.to('float32').data;
+            const data = row.boundary;
             boundary.set(data, offset);
             offset += data.length;
         }
@@ -195,5 +206,9 @@ export function timeWords(words, rows, blank, config, secondsPerFrame, refineBou
         text,
         timestamp: [positions[2 * i] * secondsPerFrame, positions[2 * i + 1] * secondsPerFrame],
     }));
-    return { chunks, ...(unaligned.length && { unaligned }), ...(errors.length && { error: errors.join(' ') }) };
+    return {
+        chunks,
+        ...(unaligned.length && { unaligned_words: unaligned }),
+        ...(errors.length && { alignment_error: errors.join(' ') }),
+    };
 }

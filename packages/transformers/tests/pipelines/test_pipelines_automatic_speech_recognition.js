@@ -78,7 +78,7 @@ export default () => {
           const align = (samples, text) => pipe.processor.align(pipe.model, new Float32Array(samples), text);
           const result = await align(16000, "Straße word");
           expect(result.chunks.map((c) => c.text)).toEqual(["Straße", "word"]);
-          expect((await align(160, "word word")).unaligned).toEqual([
+          expect((await align(160, "word word")).unaligned_words).toEqual([
             { text: "word", index: 0 },
             { text: "word", index: 1 },
           ]);
@@ -86,6 +86,52 @@ export default () => {
         } finally {
           forward.mockRestore();
         }
+      });
+
+      it("rejects unsupported ASR controls before encoding, including nested generation options", async () => {
+        const encode = jest.spyOn(pipe.model.sessions.model, "run");
+        try {
+          for (const options of [{ chunk_length_s: 5 }, { stride_length_s: 1 }, { force_full_sequences: true }, { task: "translate" }, { num_frames: 10 }, { num_return_sequences: 2 }, { return_dict_in_generate: true }, { return_timestamps: "word", generation_config: { return_dict_in_generate: true } }]) {
+            await expect(pipe(new Float32Array(1600), options)).rejects.toThrow(/Cohere Transcribe 2/);
+          }
+          expect(encode).not.toHaveBeenCalled();
+        } finally {
+          encode.mockRestore();
+        }
+      });
+
+      it("reports the unreachable suffix of a long reference and frees each chunk before encoding the next", async () => {
+        const split = jest.spyOn(pipe.processor.feature_extractor, "split_audio").mockReturnValue([new Float32Array(1280), new Float32Array(1280)]);
+        let releases = [];
+        const encode = jest.spyOn(pipe.model, "encode").mockImplementation(async () => {
+          for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+          const outputs = {
+            last_hidden_state: new Tensor("float32", new Float32Array(4), [1, 1, 4]),
+            word_timestamp_logits: new Tensor("float32", Float32Array.of(-10, 0, -10, -10), [1, 1, 4]),
+            word_boundary_logits: new Tensor("float32", new Float32Array(16), [1, 8, 2]),
+          };
+          releases = Object.values(outputs).map((t) => jest.spyOn(t, "dispose"));
+          return outputs;
+        });
+        try {
+          const result = await pipe.processor.align(pipe.model, new Float32Array(2560), "word ".repeat(10000));
+          expect(result.chunks.map((w) => w.text)).toEqual(["word"]);
+          expect(result.unaligned_words).toHaveLength(9999);
+          expect(result.unaligned_words.at(-1)).toEqual({ text: "word", index: 9999 });
+          expect(result.alignment_error).toMatch(/9999/);
+          expect(encode).toHaveBeenCalledTimes(2);
+          for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+        } finally {
+          encode.mockRestore();
+          split.mockRestore();
+        }
+      });
+
+      it("keeps coarse timestamps when refined boundaries cannot fit", async () => {
+        const result = await pipe.processor.align(pipe.model, new Float32Array(160), "word");
+        expect(result.chunks).toEqual([{ text: "word", timestamp: [0, 0.01] }]);
+        expect(result.alignment_error).toMatch(/CTC/);
+        expect(result.unaligned_words).toBeUndefined();
       });
 
       it("aligns folded labels across a chunk boundary and drops punctuation-only blanks", async () => {

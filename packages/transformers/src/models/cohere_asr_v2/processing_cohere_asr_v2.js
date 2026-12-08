@@ -2,7 +2,7 @@ import { CohereAsrProcessor } from '../cohere_asr/processing_cohere_asr.js';
 import { getModelJSON } from '../../utils/hub.js';
 import { PreTrainedTokenizer } from '../../tokenization_utils.js';
 import { Tensor } from '../../utils/tensor.js';
-import { timeWords } from './alignment.js';
+import { compactRow, timeWords } from './alignment.js';
 
 function usesNoSpaces(text, language) {
     if (language != null) return language === 'ja' || language === 'zh';
@@ -75,8 +75,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
             .join(separator);
     }
 
-    /** Time a transcript using the timing outputs of one or more encoder calls. */
-    async align_word_timestamps(text, rows, language = null, refineBoundaries = true) {
+    async _alignment_targets(text, language) {
         this.alignmentTokenizer ??= this.loadAlignmentTokenizer().catch((error) => {
             this.alignmentTokenizer = null;
             throw error;
@@ -94,12 +93,31 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
                 text,
                 labels: tokenizer.encode(text, { add_special_tokens: false }).filter((id) => id !== blank),
             }));
+        const labels = words.flatMap((word) => word.labels);
+        const classes = [...new Set([blank, ...labels])];
+        const indices = new Map(classes.map((id, i) => [id, i]));
+        return { words, classes, labels: labels.map((id) => indices.get(id)) };
+    }
+
+    /** Time a transcript using the timing outputs of one or more encoder calls. */
+    async align_word_timestamps(text, rows, language = null, refineBoundaries = true) {
+        const targets = await this._alignment_targets(text, language);
+        return this._time_words(
+            targets,
+            rows.map((row) => compactRow(row, targets.classes)),
+            refineBoundaries,
+        );
+    }
+
+    _time_words(targets, rows, refineBoundaries) {
         const { hop_length, sampling_rate } = this.feature_extractor.config;
-        return timeWords(words, rows, blank, this.config, hop_length / sampling_rate, refineBoundaries);
+        return timeWords(targets, rows, this.config, hop_length / sampling_rate, refineBoundaries);
     }
 
     /**
      * Force-align supplied text to a mono waveform without running the decoder.
+     * Equivalent to calling `model.get_alignment_logits` and then `processor.align_word_timestamps`
+     * with the reference text, attention mask and chunk indices in Transformers Python.
      * @param {import('./modeling_cohere_asr_v2.js').CohereAsrV2ForConditionalGeneration} model The matching speech model.
      * @param {Float32Array|Float64Array} audio Waveform at the feature extractor's sampling rate.
      * @param {string} text Reference transcript.
@@ -111,11 +129,18 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
             /** @type {import('../cohere_asr/feature_extraction_cohere_asr.js').CohereAsrFeatureExtractor} */ (
                 this.feature_extractor
             );
+        const targets = await this._alignment_targets(text, language);
+        if (!targets.labels.length) return { chunks: [] };
         const rows = [];
         for (const chunk of extractor.split_audio(audio)) {
             if (chunk.length < extractor.config.hop_length) continue;
-            rows.push(await model.encode(await this(chunk)));
+            const encoded = await model.encode(await this(chunk));
+            try {
+                rows.push(compactRow(encoded, targets.classes));
+            } finally {
+                for (const tensor of Object.values(encoded)) tensor.dispose();
+            }
         }
-        return await this.align_word_timestamps(text, rows, language, refine_boundaries);
+        return this._time_words(targets, rows, refine_boundaries);
     }
 }
