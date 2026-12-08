@@ -526,6 +526,24 @@ describe("Streamers", () => {
   });
 
   describe("incremental decoding", () => {
+    it.each([
+      ["il n'est", [980n, 302n, 29915n, 342n], ["", "", "", "il "]],
+      ["they n't", [896n, 302n, 29915n, 29873n], ["", "", "", ""]],
+      ["say n n n", [1827n, 302n, 302n, 302n], ["", "", "say ", "say n "]],
+    ])("releases only established word boundaries in %s", async (_, ids, prefixes) => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const options = { clean_up_tokenization_spaces: true };
+      let emitted = "";
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => (emitted += chunk) });
+      streamer.put([[0n]]);
+      for (const [i, id] of ids.entries()) {
+        streamer.put([[id]]);
+        expect(emitted).toBe(prefixes[i]);
+      }
+      streamer.end();
+      expect(emitted).toBe(tokenizer.decode(ids, options));
+    });
+
     it.each(["hello 😀 😀 😀", "code = { [ (", "say 'one' 'two' 'three'", "hello 'quoted'", "press 'x' 'y' 'z'", "say '1' '2' '3'", "say '😀' '🎉'"])("streams completed words before end in %s", async (text) => {
       const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
       const chunks = [];

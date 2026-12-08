@@ -135,9 +135,13 @@ function lastPrintableSpace(text, streamer) {
             const afterQuote = text[i + 2];
             const partialContraction = (afterQuote === 'v' || afterQuote === 'r') && i + 3 === text.length;
             if (afterQuote && afterQuote !== ' ' && !partialContraction) return i;
-        } else {
-            const next = text[i + (text[i + 1] === 'n' ? 2 : 1)];
-            if (next && next !== ' ' && next !== "'") return i;
+        } else if (text[i + 1] === 'n') {
+            // Cleanup can form "n't" directly or first turn "n ' t" into "n't".
+            // Once neither continuation is possible (as in "n'est"), the space is stable.
+            const suffix = text.slice(i + 1);
+            if (!"n't".startsWith(suffix) && !"n ' t".startsWith(suffix)) return i;
+        } else if (text[i + 1] && text[i + 1] !== ' ') {
+            return i;
         }
         if (i === 0) break;
     }
