@@ -95,6 +95,12 @@ export default () => {
             await expect(pipe(new Float32Array(1600), options)).rejects.toThrow(/Cohere Transcribe 2/);
           }
           expect(encode).not.toHaveBeenCalled();
+          for (const options of [{ num_beams: 2 }, { generation_config: { num_beams: 2 } }]) {
+            await expect(pipe(new Float32Array(4000), { return_timestamps: "word", ...options })).rejects.toThrow(/num_beams: 1/);
+          }
+          expect(encode).not.toHaveBeenCalled();
+          const timed = await pipe(new Float32Array(4000), { return_timestamps: "word", generation_config: { num_beams: 2 }, num_beams: 1 });
+          expect(timed.chunks.map((chunk) => chunk.text)).toEqual(["word", "word"]);
         } finally {
           encode.mockRestore();
         }

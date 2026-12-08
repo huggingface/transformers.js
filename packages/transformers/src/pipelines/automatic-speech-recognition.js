@@ -375,6 +375,9 @@ export class AutomaticSpeechRecognitionPipeline
                 );
             }
             const config = this.model._prepare_generation_config(generation.generation_config, generation);
+            if (return_timestamps === 'word' && config.num_beams !== 1) {
+                throw new Error('Cohere Transcribe 2 word timestamps require num_beams: 1.');
+            }
             if (config.return_dict_in_generate || config.num_return_sequences !== 1) {
                 throw new Error(
                     'Cohere Transcribe 2 returns one transcript per input. Use model.generate() for return_dict_in_generate or multiple return sequences.',
