@@ -10,7 +10,7 @@ import { AssetLoadingContext } from "../../src/utils/hub/AssetLoadingContext.js"
 import { PretrainedConfig } from "../../src/configs.js";
 import { pipeline } from "../../src/pipelines.js";
 import { SUPPORTED_TASKS } from "../../src/pipelines/index.js";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -149,6 +149,32 @@ describe("audio fail-fast capability", () => {
 });
 
 describe("required offline tokenizers", () => {
+  it("distinguishes cached Cohere transcription files from word-alignment assets", async () => {
+    const model = "offline/cohere-asr-v2";
+    const options = { dtype: "fp32", local_files_only: true, revision: "test-revision" };
+    const entries = new Map();
+    const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: async () => {} };
+    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
+    Object.assign(env, { useCustomCache: true, customCache: cache });
+    try {
+      const context = new AssetLoadingContext(options);
+      const key = (file) => context.resolve(model, file, cache).proposedCacheKey;
+      const cacheFixture = async (file) => entries.set(key(file), await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url)));
+      const required = ["config.json", "generation_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"];
+      for (const file of required) await cacheFixture(file);
+      const alignment = ["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"];
+      const status = () => ModelRegistry.is_pipeline_cached_files("asr", model, options);
+      expect((await status()).files.filter((f) => !f.cached).map((f) => f.file)).toEqual(["processor_config.json", ...alignment]);
+      await cacheFixture("processor_config.json");
+      expect(await ModelRegistry.is_pipeline_cached("asr", model, { ...options, include_optional_files: false })).toBe(true);
+      expect(await ModelRegistry.is_pipeline_cached("asr", model, options)).toBe(false);
+      for (const file of alignment) await cacheFixture(file);
+      expect((await status()).allCached).toBe(true);
+    } finally {
+      Object.assign(env, saved);
+    }
+  });
+
   it("rejects a tokenizer-less text pipeline before loading its model", async () => {
     const modelLoad = jest.spyOn(SUPPORTED_TASKS["text-generation"].model, "from_pretrained").mockResolvedValue({});
     try {

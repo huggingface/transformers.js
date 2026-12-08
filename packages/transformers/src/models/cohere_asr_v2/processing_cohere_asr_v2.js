@@ -14,6 +14,8 @@ function usesNoSpaces(text, language) {
 }
 
 export class CohereAsrV2Processor extends CohereAsrProcessor {
+    static optional_files = ['alignment_tokenizer/tokenizer.json', 'alignment_tokenizer/tokenizer_config.json'];
+
     /** @private @type {() => Promise<PreTrainedTokenizer>} */
     loadAlignmentTokenizer;
 
@@ -28,9 +30,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
         const processor = /** @type {CohereAsrV2Processor} */ (await super.from_pretrained(path, options));
         processor.loadAlignmentTokenizer = async () => {
             const [json, config] = await Promise.all(
-                ['tokenizer.json', 'tokenizer_config.json'].map((file) =>
-                    getModelJSON(path, `alignment_tokenizer/${file}`, true, options),
-                ),
+                this.optional_files.map((file) => getModelJSON(path, file, true, options)),
             );
             return new PreTrainedTokenizer(json, config);
         };

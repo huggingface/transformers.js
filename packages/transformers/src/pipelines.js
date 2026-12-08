@@ -147,7 +147,7 @@ export async function pipeline(
     };
 
     // Determine which files the model needs
-    const expected_files = await get_pipeline_files(task, model, load_options);
+    const expected_files = await get_pipeline_files(task, model, { ...load_options, include_optional_files: false });
 
     /** @type {import('./utils/core.js').FilesLoadingMap} */
     let files_loading = {};
