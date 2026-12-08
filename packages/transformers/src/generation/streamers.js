@@ -22,9 +22,6 @@
 
 import {
     ByteFallbackDecoder,
-    ByteLevelDecoder,
-    MetaspaceDecoder,
-    WordPieceDecoder,
     FuseDecoder,
     ReplaceDecoder,
     SequenceDecoder,
@@ -78,33 +75,8 @@ function createDecodeStream(tokenizer, options) {
     ) {
         return null;
     }
-    // Other decoders (including arbitrary Sequence decoders) buffer until finish().
-    // Keep streaming those through decode() so users still receive word callbacks.
-    const { decoder } = tokenizer._tokenizer;
-    if (decoder) {
-        const prototype = Object.getPrototypeOf(decoder);
-        const incremental = [
-            ByteLevelDecoder,
-            WordPieceDecoder,
-            MetaspaceDecoder,
-            ReplaceDecoder,
-            FuseDecoder,
-            StripDecoder,
-        ].some((type) => type.prototype === prototype);
-        if (
-            !incremental ||
-            decoder._call !== prototype._call ||
-            decoder.decode !== prototype.decode ||
-            decoder.decode_chain !== prototype.decode_chain ||
-            (decoder instanceof ByteLevelDecoder &&
-                (decoder.convert_tokens_to_string !== prototype.convert_tokens_to_string ||
-                    Object.getPrototypeOf(decoder.text_decoder) !== TextDecoder.prototype ||
-                    decoder.text_decoder.decode !== TextDecoder.prototype.decode))
-        ) {
-            return null;
-        }
-    }
-    return tokenizer._tokenizer.createDecodeStream(options);
+    const stream = tokenizer._tokenizer.createDecodeStream(options);
+    return stream.incremental ? stream : null;
 }
 
 const wordStartMarkers = new WeakMap();

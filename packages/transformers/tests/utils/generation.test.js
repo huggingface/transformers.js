@@ -621,11 +621,11 @@ describe("Streamers", () => {
       tokenizer._tokenizer.createDecodeStream = (options) => {
         const stream = createStream(options);
         return {
+          ...stream,
           push(ids) {
             rows.push([...ids]);
             return stream.push(ids);
           },
-          finish: () => stream.finish(),
         };
       };
       const chunks = [];
