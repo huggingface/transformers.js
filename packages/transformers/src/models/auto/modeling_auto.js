@@ -29,7 +29,7 @@
  * const model = await AutoModelForSeq2SeqLM.from_pretrained('Xenova/t5-small');
  *
  * const inputs = await tokenizer('translate English to German: I love transformers!');
- * const outputs = await model.generate({ ...inputs });
+ * const outputs = await model.generate(inputs);
  * const decoded = tokenizer.decode(outputs[0], { skip_special_tokens: true });
  * // 'Ich liebe Transformatoren!'
  * ```
