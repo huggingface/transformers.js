@@ -35,8 +35,8 @@ async function fetch_file_head(urlOrPath, context) {
         const response = /** @type {Response} */ (
             await context.read(urlOrPath, { method: 'GET', headers: { Range: 'bytes=0-0' }, cache: 'no-store' })
         );
-        // Only the headers are needed, even if the server ignored the range.
-        await response.body?.cancel().catch(() => {});
+        // A cloned response's cancellation can wait for its other branch.
+        void response.body?.cancel().catch(() => {});
         if (!response.ok && response.status !== 404 && response.status !== 416) {
             handleError(response.status, urlOrPath, true);
         }

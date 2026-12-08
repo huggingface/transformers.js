@@ -93,6 +93,22 @@ export function dispatchCallback(progress_callback, data) {
     if (progress_callback) progress_callback(data);
 }
 
+/** @internal A file-progress listener with its own load scope. */
+export class ScopedProgressCallback extends Callable {
+    /** @param {ProgressCallback} callback */
+    constructor(callback) {
+        super();
+        this.callback = callback;
+        /** @type {Map<string, Promise<string|Uint8Array|null>>} */
+        this.loads = new Map();
+    }
+
+    /** @param {ProgressInfo} info */
+    _call(info) {
+        this.callback(info);
+    }
+}
+
 /**
  * A callable progress callback that wraps an original callback and emits
  * aggregate `progress_total` events. Because it extends `Callable`, instances
@@ -102,18 +118,15 @@ export function dispatchCallback(progress_callback, data) {
  * double-wrapping when both `pipeline()` and `from_pretrained()` would
  * otherwise each add their own wrapper.
  */
-export class DefaultProgressCallback extends Callable {
+export class DefaultProgressCallback extends ScopedProgressCallback {
     /**
      * @param {ProgressCallback} callback The original callback.
      * @param {FilesLoadingMap} [files_loading] Mutable map storing per-file progress. If omitted, buffer events until file sizes are known.
      */
     constructor(callback, files_loading = null) {
-        super();
-        this.callback = callback;
+        super(callback);
         this.files_loading = files_loading;
         this.pending = [];
-        /** @type {Map<string, Promise<string|Uint8Array|null>>} Pending and completed file loads, used to deduplicate work within a single pipeline() call. */
-        this.loads = new Map();
     }
 
     /** @param {FilesLoadingMap} files_loading Initial byte totals for this pipeline's files. */

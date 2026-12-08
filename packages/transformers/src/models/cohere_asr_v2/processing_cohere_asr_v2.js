@@ -2,7 +2,7 @@ import { CohereAsrProcessor } from '../cohere_asr/processing_cohere_asr.js';
 import { getModelJSON } from '../../utils/hub.js';
 import { PreTrainedTokenizer } from '../../tokenization_utils.js';
 import { Tensor } from '../../utils/tensor.js';
-import { DefaultProgressCallback } from '../../utils/core.js';
+import { ScopedProgressCallback } from '../../utils/core.js';
 import { compactRow, timeWords } from './alignment.js';
 
 function usesNoSpaces(text, language) {
@@ -30,12 +30,15 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
     static async from_pretrained(path, options = {}) {
         const processor = /** @type {CohereAsrV2Processor} */ (await super.from_pretrained(path, options));
         // Lazy loads report to the caller, without retaining startup's model buffers or totals.
-        if (options.progress_callback instanceof DefaultProgressCallback) {
+        if (options.progress_callback instanceof ScopedProgressCallback) {
             options = { ...options, progress_callback: options.progress_callback.callback };
         }
         processor.loadAlignmentTokenizer = async () => {
+            const progress_callback = options.progress_callback
+                ? new ScopedProgressCallback(options.progress_callback)
+                : undefined;
             const [json, config] = await Promise.all(
-                this.optional_files.map((file) => getModelJSON(path, file, true, options)),
+                this.optional_files.map((file) => getModelJSON(path, file, true, { ...options, progress_callback })),
             );
             return new PreTrainedTokenizer(json, config);
         };

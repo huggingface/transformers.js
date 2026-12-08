@@ -16,6 +16,9 @@ const CONTENT_TYPE_MAP = {
 };
 
 export class FileResponse {
+    /** @type {ReadableStream<Uint8Array> | undefined} */
+    #body;
+
     /**
      * Creates a new `FileResponse` object.
      * @param {string} filePath
@@ -33,23 +36,27 @@ export class FileResponse {
             this.headers.set('content-length', stats.size.toString());
 
             this.updateContentType();
-
-            const stream = fs.createReadStream(filePath);
-            this.body = new ReadableStream({
-                start(controller) {
-                    stream.on('data', (chunk) => controller.enqueue(chunk));
-                    stream.on('end', () => controller.close());
-                    stream.on('error', (err) => controller.error(err));
-                },
-                cancel() {
-                    stream.destroy();
-                },
-            });
         } else {
             this.status = 404;
             this.statusText = 'Not Found';
-            this.body = null;
         }
+    }
+
+    get body() {
+        if (!this.exists) return null;
+        if (this.#body) return this.#body;
+
+        const stream = fs.createReadStream(this.filePath);
+        return (this.#body = new ReadableStream({
+            start(controller) {
+                stream.on('data', (chunk) => controller.enqueue(/** @type {Buffer} */ (chunk)));
+                stream.on('end', () => controller.close());
+                stream.on('error', (err) => controller.error(err));
+            },
+            cancel() {
+                stream.destroy();
+            },
+        }));
     }
 
     /**

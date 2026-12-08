@@ -1,4 +1,5 @@
 import { jest } from "@jest/globals";
+import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -655,6 +656,57 @@ describe("Internal asset loading", () => {
     expect(await sibling).toEqual({ first: true });
     expect(firstFetch).toHaveBeenCalledTimes(1);
     expect(env.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares a cold weight transfer across plain progress listeners", async () => {
+    const file = "onnx/model.onnx";
+    env.fetch.mockResolvedValue(new Response(Uint8Array.of(1), { headers: { "content-length": "1" } }));
+    const listeners = [jest.fn(), jest.fn()];
+    const results = await Promise.all(listeners.map((progress_callback) => getModelFile(MODEL, file, true, { progress_callback })));
+    expect(results).toEqual([Uint8Array.of(1), Uint8Array.of(1)]);
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+    expect(listeners[0]).toHaveBeenLastCalledWith({ status: "done", name: MODEL, file });
+  });
+
+  it.each([206, 503])("settles metadata for a cloned %i response before consuming the original", async (status) => {
+    const original = new Response("x", { status, headers: { "content-range": "bytes 0-0/42" } });
+    env.fetch.mockResolvedValue(original.clone());
+    let timeout;
+    try {
+      const result = await Promise.race([
+        get_file_metadata(MODEL, "config.json").catch((error) => error),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error("Metadata waited for body cancellation")), 1000);
+        }),
+      ]);
+      expect(original.bodyUsed).toBe(false);
+      if (status === 206) {
+        expect(result).toMatchObject({ exists: true, size: 42 });
+      } else {
+        expect(result.message).toMatch(/503|unavailable/i);
+      }
+    } finally {
+      clearTimeout(timeout);
+      await original.arrayBuffer();
+    }
+  });
+
+  it("refreshes local weight size without opening a data stream", async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "transformers-metadata-"));
+    const file = "model.onnx";
+    const target = path.join(directory, file);
+    const createReadStream = jest.spyOn(nodeFs, "createReadStream");
+    try {
+      const options = { local_files_only: true, env: { allowLocalModels: true } };
+      await fs.writeFile(target, Uint8Array.of(1));
+      expect(await get_file_metadata(directory, file, options)).toMatchObject({ exists: true, size: 1 });
+      await fs.writeFile(target, Uint8Array.of(1, 2));
+      expect(await get_file_metadata(directory, file, options)).toMatchObject({ exists: true, size: 2 });
+      expect(createReadStream.mock.calls.filter(([filePath]) => filePath === target)).toHaveLength(0);
+    } finally {
+      createReadStream.mockRestore();
+      await fs.rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("reuses an existing loading context for metadata requests", async () => {
