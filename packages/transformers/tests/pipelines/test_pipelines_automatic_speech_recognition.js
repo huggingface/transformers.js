@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jest } from "@jest/globals";
+import { timeWords } from "../../src/models/cohere_asr_v2/alignment.js";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -119,18 +120,31 @@ export default () => {
       it("runs one encoder per nonempty chunk and keeps concurrent requests independent", async () => {
         const encode = jest.spyOn(pipe.model.sessions.model, "run");
         const config = pipe.processor.feature_extractor.config;
-        const previous = config.max_audio_clip_s;
-        config.max_audio_clip_s = 0.25;
+        const { max_audio_clip_s, overlap_chunk_second } = config;
+        config.max_audio_clip_s = 4001 / 16000;
+        config.overlap_chunk_second = 2 / 16000;
         try {
-          const [timed, batch] = await Promise.all([pipe(new Float32Array(4000), { return_timestamps: "word" }), pipe([new Float32Array(0), new Float32Array(8000)], { language: "de", transcript_mode: "clean", max_new_tokens: 1 })]);
-          expect(timed.chunks.map((c) => c.text)).toEqual(["word", "word"]);
-          expect(timed.chunks[1].timestamp[0]).toBeGreaterThanOrEqual(timed.chunks[0].timestamp[1]);
-          expect(batch[0]).toEqual({ text: "" });
-          expect(batch[1].text.split(" ").every((w) => w === "word")).toBe(true);
-          expect(encode).toHaveBeenCalledTimes(1 + batch[1].text.split(" ").length);
+          const audio = new Float32Array(8000);
+          expect(pipe.processor.feature_extractor.split_audio(audio).map((c) => c.length)).toEqual([4000, 4000]);
+          const options = { return_timestamps: "word" };
+          const [timed, batch] = await Promise.all([pipe(audio, options), pipe([audio, new Float32Array(4160)], options)]);
+          expect(encode).toHaveBeenCalledTimes(6);
+          expect(batch[0]).toEqual(timed);
+          expect(timed.text).toBe("word word word word");
+          expect(timed.chunks.map((c) => c.timestamp)).toBeCloseToNested([
+            [0, 0.08],
+            [0.16, 0.25],
+            [0.25, 0.33],
+            [0.41, 0.5],
+          ]);
+          expect(batch[1].chunks).toEqual(timed.chunks.slice(0, 2));
+          expect(batch[1].unaligned_words).toEqual([
+            { text: "word", index: 2 },
+            { text: "word", index: 3 },
+          ]);
           await expect(pipe(new Float32Array(4000), { return_timestamps: true })).rejects.toThrow(/'word'/);
         } finally {
-          config.max_audio_clip_s = previous;
+          Object.assign(config, { max_audio_clip_s, overlap_chunk_second });
           encode.mockRestore();
         }
       });
@@ -158,11 +172,16 @@ export default () => {
             await expect(pipe(new Float32Array(1600), options)).rejects.toThrow(/Cohere Transcribe 2/);
           }
           expect(encode).not.toHaveBeenCalled();
+          for (const return_timestamps of [false, "word"]) {
+            for (const generation of [{ guidance_scale: 2 }, { generation_config: { guidance_scale: 2 } }]) {
+              await expect(pipe(new Float32Array(4000), { return_timestamps, ...generation })).rejects.toThrow(/guidance_scale/);
+            }
+          }
           for (const options of [{ num_beams: 2 }, { generation_config: { num_beams: 2 } }]) {
             await expect(pipe(new Float32Array(4000), { return_timestamps: "word", ...options })).rejects.toThrow(/num_beams: 1/);
           }
           expect(encode).not.toHaveBeenCalled();
-          const timed = await pipe(new Float32Array(4000), { return_timestamps: "word", generation_config: { num_beams: 2 }, num_beams: 1 });
+          const timed = await pipe(new Float32Array(4000), { return_timestamps: "word", generation_config: { num_beams: 2, guidance_scale: 2 }, num_beams: 1, guidance_scale: 1 });
           expect(timed.chunks.map((chunk) => chunk.text)).toEqual(["word", "word"]);
         } finally {
           encode.mockRestore();
@@ -193,6 +212,30 @@ export default () => {
         } finally {
           encode.mockRestore();
           split.mockRestore();
+        }
+      });
+
+      it.each([8, 32])("bounds traceback across %i dense chunks without a blank cut", (count) => {
+        const labels = Array.from({ length: count * 16 }, (_, i) => 1 + (i % 2));
+        const rows = Array.from({ length: count }, () => ({
+          frames: Array.from({ length: 16 }, (_, i) => (i % 2 ? [-20, -20, 0] : [-20, 0, -20])),
+          boundary: new Float32Array(32),
+        }));
+        const TypedArray = globalThis.Uint8Array;
+        let largest = 0;
+        globalThis.Uint8Array = new Proxy(TypedArray, {
+          construct(target, args) {
+            largest = Math.max(largest, args[0]);
+            return Reflect.construct(target, args);
+          },
+        });
+        try {
+          const words = labels.map((id) => ({ text: String(id), labels: [id] }));
+          const result = timeWords({ labels, words }, rows, { subsampling_factor: 1 }, 1, false);
+          expect(result.chunks).toEqual(words.map(({ text }, i) => ({ text, timestamp: [i, i + 1] })));
+          expect(largest).toBeLessThanOrEqual(8192);
+        } finally {
+          globalThis.Uint8Array = TypedArray;
         }
       });
 

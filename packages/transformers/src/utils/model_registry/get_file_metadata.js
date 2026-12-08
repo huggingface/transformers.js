@@ -12,8 +12,9 @@ import { memoizePromise } from '../memoize_promise.js';
  */
 
 /** @param {string} path @param {AssetLoadingContext} context */
-async function readMetadataHeaders(path, context) {
-    const response = await context.read(path, { method: 'GET', headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
+async function readMetadataHeaders(path, context, method = 'GET') {
+    const headers = method === 'GET' ? { Range: 'bytes=0-0' } : {};
+    const response = await context.read(path, { method, headers, cache: 'no-store' });
     // FileResponse gets its headers from stat; accessing its body would open a stream.
     // Stop fetch bodies even if Range was ignored, without waiting for another clone.
     if (!(response instanceof FileResponse)) void response.body?.cancel().catch(() => {});
@@ -23,7 +24,7 @@ async function readMetadataHeaders(path, context) {
 /** @param {{status: number, headers: Headers}} response @param {boolean} fromCache */
 function fileMetadata({ status, headers }, fromCache) {
     const range = status === 206 ? headers.get('content-range')?.match(/bytes \d+-\d+\/(\d+)/) : null;
-    const size = range?.[1] ?? headers.get('content-length');
+    const size = status === 206 ? range?.[1] : headers.get('content-length');
     return {
         exists: true,
         size: size ? parseInt(size, 10) : undefined,
@@ -102,12 +103,24 @@ export async function get_file_metadata_with_context(path_or_repo_id, filename, 
         const isURL = isValidUrl(localPath, ['http:', 'https:']);
         if (!isURL) {
             try {
-                const response = await readMetadataHeaders(localPath, context);
+                let response = await readMetadataHeaders(localPath, context);
                 // An empty local file cannot satisfy a first-byte request.
                 if (response.status === 416 && response.headers.get('content-range') === 'bytes */0') {
                     return { exists: true, size: 0, fromCache: false };
                 }
-                if (response.status !== 404 && response.status !== 416) {
+                if (response.status === 416) {
+                    // The local source answered the range request. If HEAD is
+                    // unavailable, retain that source with an unknown size.
+                    try {
+                        response = await readMetadataHeaders(localPath, context, 'HEAD');
+                    } catch {
+                        return { exists: true, fromCache: false };
+                    }
+                    if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
+                        return { exists: true, fromCache: false };
+                    }
+                }
+                if (response.status !== 404) {
                     if (response.status !== 200 && response.status !== 206) {
                         const stale = await context.match(cache, resource.obsoleteCacheKeys);
                         if (stale) return { exists: true, fromCache: true };

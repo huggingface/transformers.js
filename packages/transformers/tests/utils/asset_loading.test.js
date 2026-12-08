@@ -732,6 +732,41 @@ describe("Internal asset loading", () => {
     expect(await get_file_metadata(MODEL, "empty.txt")).toMatchObject({ exists: true, size: 0, fromCache: false });
   });
 
+  it.each(["cache", "local", "hub"])("does not mistake a %s range fragment for the full size", async (source) => {
+    Object.assign(env, { useFS: false, allowLocalModels: source === "local" });
+    for (const range of [null, "bytes 0-0/*", "bytes 0-0/802"]) {
+      const headers = new Headers({ "content-length": "1" });
+      if (range) headers.set("content-range", range);
+      const response = new Response("x", { status: 206, headers });
+      const file = `weight-${range?.length ?? 0}.onnx`;
+      if (source === "cache") cache.entries.set(REMOTE + file, response);
+      else env.fetch.mockResolvedValueOnce(response);
+      expect(await get_file_metadata(MODEL, file)).toMatchObject({ exists: true, size: range?.endsWith("/802") ? 802 : undefined });
+    }
+  });
+
+  it.each([null, "0", "802"])("confirms an inconclusive local range at the same source (length %s)", async (length) => {
+    Object.assign(env, { useFS: false, allowLocalModels: true });
+    env.fetch.mockResolvedValueOnce(new Response(null, { status: 416, headers: { "content-range": "bytes */802" } }));
+    env.fetch.mockResolvedValueOnce(new Response(null, { headers: length === null ? {} : { "content-length": length } }));
+    expect(await get_file_metadata(MODEL, "graph.onnx")).toMatchObject({ exists: true, size: length === null ? undefined : Number(length) });
+    const url = `/models/${MODEL}/graph.onnx`;
+    expect(env.fetch.mock.calls.map(([path, init]) => [path, init.method, init.headers.get("Range")])).toEqual([
+      [url, "GET", "bytes=0-0"],
+      [url, "HEAD", null],
+    ]);
+  });
+
+  it("keeps the local size unknown if the server rejects both the range and HEAD", async () => {
+    Object.assign(env, { useFS: false, allowLocalModels: true });
+    env.fetch.mockResolvedValueOnce(new Response(null, { status: 416 }));
+    env.fetch.mockResolvedValueOnce(new Response(null, { status: 405, headers: { "content-length": "23" } }));
+    const metadata = await get_file_metadata(MODEL, "graph.onnx");
+    expect(metadata.exists).toBe(true);
+    expect(metadata.size).toBeUndefined();
+    expect(env.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("reuses an existing loading context for metadata requests", async () => {
     const fetch = env.fetch;
     fetch.mockResolvedValue(new Response("x", { status: 206, headers: { "content-range": "bytes 0-0/42" } }));

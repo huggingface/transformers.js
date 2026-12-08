@@ -30,6 +30,7 @@ import { logger } from '../utils/logger.js';
  *
  * @typedef {Object} AutomaticSpeechRecognitionSpecificParams Parameters specific to automatic-speech-recognition pipelines.
  * @property {boolean|'word'} [return_timestamps] Whether to return timestamps or not. Default is `false`.
+ * Cohere Transcribe 2 supports `'word'` for word timestamps; it does not support `true`.
  * @property {'verbatim'|'clean'} [transcript_mode] Transcription style for Cohere Transcribe 2. Defaults to `verbatim`.
  * Cohere Transcribe 2 uses energy-based audio splits and returns one transcript per input. Custom chunk/stride settings,
  * Whisper decoding controls and structured generation output are unsupported. Use `model.generate()` for raw generation results.
@@ -378,9 +379,15 @@ export class AutomaticSpeechRecognitionPipeline
             if (return_timestamps === 'word' && config.num_beams !== 1) {
                 throw new Error('Cohere Transcribe 2 word timestamps require num_beams: 1.');
             }
-            if (config.return_dict_in_generate || config.num_return_sequences !== 1) {
+            if (config.guidance_scale > 1) {
+                throw new Error('Cohere Transcribe 2 does not support guidance_scale > 1.');
+            }
+            if (config.num_return_sequences !== 1) {
+                throw new Error('Cohere Transcribe 2 supports only num_return_sequences: 1.');
+            }
+            if (config.return_dict_in_generate) {
                 throw new Error(
-                    'Cohere Transcribe 2 returns one transcript per input. Use model.generate() for return_dict_in_generate or multiple return sequences.',
+                    'Cohere Transcribe 2 returns one transcript per input. Use model.generate() for return_dict_in_generate.',
                 );
             }
         }

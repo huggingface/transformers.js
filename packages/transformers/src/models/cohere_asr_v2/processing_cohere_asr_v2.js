@@ -107,7 +107,14 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
         return { words, classes, labels: labels.map((id) => indices.get(id)) };
     }
 
-    /** Time a transcript using the timing outputs of one or more encoder calls. */
+    /**
+     * Time a transcript using unpadded timing outputs in chronological chunk order.
+     * @param {string} text Transcript to align.
+     * @param {{word_timestamp_logits: Tensor, word_boundary_logits: Tensor}[]} rows One row per chunk,
+     * with shapes `[1, encoder_frames, alignment_vocab]` and `[1, spectrogram_frames, 2]`.
+     * @param {string|null} [language] Transcript language, or null for automatic handling.
+     * @param {boolean} [refineBoundaries] Refine coarse CTC times using boundary scores.
+     */
     async align_word_timestamps(text, rows, language = null, refineBoundaries = true) {
         const targets = await this._alignment_targets(text, language);
         return this._time_words(

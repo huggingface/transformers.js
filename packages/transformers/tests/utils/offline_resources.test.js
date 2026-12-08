@@ -166,6 +166,10 @@ describe("required offline tokenizers", () => {
       const cacheFixture = async (file) => entries.set(key(file), await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url)));
       const required = ["config.json", "generation_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"];
       for (const file of required.filter((file) => file !== "tokenizer_config.json")) await cacheFixture(file);
+      expect(await ModelRegistry.get_tokenizer_files(model, options)).toEqual(["tokenizer.json", "tokenizer_config.json"]);
+      for (const local_files_only of [true, false]) {
+        await expect(ModelRegistry.get_model_files(model, { ...options, local_files_only, env: { allowLocalModels: false, allowRemoteModels: false } })).rejects.toThrow(/Invalid configuration/);
+      }
       const alignment = ["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"];
       await cacheFixture("processor_config.json");
       for (const file of alignment) await cacheFixture(file);
@@ -211,6 +215,33 @@ describe("required offline tokenizers", () => {
       const cleared = await status();
       expect(cleared.allCached).toBe(false);
       expect(cleared.files.every((f) => !f.cached)).toBe(true);
+    } finally {
+      Object.assign(env, saved);
+    }
+  });
+
+  it.each(["model", "pipeline"])("clears a corrupt processor manifest from the offline %s cache", async (scope) => {
+    const model = `offline/corrupt-vit-${scope}`;
+    const options = { local_files_only: true, dtype: "fp32" };
+    const entries = new Map();
+    const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: jest.fn(), delete: async (key) => entries.delete(key) };
+    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
+    Object.assign(env, { useCustomCache: true, customCache: cache });
+    try {
+      const context = new AssetLoadingContext(options);
+      for (const [file, value] of [
+        ["config.json", '{"model_type":"vit"}'],
+        ["preprocessor_config.json", "{"],
+        ["onnx/model.onnx", "graph"],
+      ]) {
+        entries.set(context.resolve(model, file, cache).proposedCacheKey, value);
+      }
+      expect(await ModelRegistry.get_tokenizer_files(model, options)).toEqual([]);
+      await expect(ModelRegistry.get_files(model, options)).rejects.toThrow(SyntaxError);
+      const result = scope === "model" ? await ModelRegistry.clear_cache(model, options) : await ModelRegistry.clear_pipeline_cache("image-classification", model, options);
+      expect(result.filesDeleted).toBe(3);
+      expect(entries.size).toBe(0);
+      expect(cache.put).not.toHaveBeenCalled();
     } finally {
       Object.assign(env, saved);
     }

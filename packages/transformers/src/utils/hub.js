@@ -427,11 +427,26 @@ async function loadResourceFile(
 /** @type {Map<string, Promise<string|Uint8Array|null>>} Pending file loads keyed by resource identity. */
 const INFLIGHT_LOADS = new Map();
 
+function validateSources(context) {
+    if (context.settings.allowLocalModels) return;
+    if (context.options.local_files_only) {
+        throw Error(
+            'Invalid configuration detected: local models are disabled (`env.allowLocalModels=false`) but you have requested to only use local models (`local_files_only=true`).',
+        );
+    }
+    if (!context.settings.allowRemoteModels) {
+        throw Error(
+            'Invalid configuration detected: both local and remote models are disabled. Fix by setting `env.allowLocalModels` or `env.allowRemoteModels` to `true`.',
+        );
+    }
+}
+
 /** Read a JSON manifest for registry discovery without writing cache entries or dispatching download events.
  * @internal
  */
 export async function readRegistryJSON(modelId, filename, options, optional = false) {
     const context = new AssetLoadingContext(options);
+    validateSources(context);
     try {
         const bytes = await loadResourceFile(
             modelId,
@@ -468,19 +483,7 @@ export async function readRegistryJSON(modelId, filename, options, optional = fa
  */
 export async function getModelFile(path_or_repo_id, filename, fatal = true, options = {}, return_path = false) {
     const context = new AssetLoadingContext(options);
-    if (!context.settings.allowLocalModels) {
-        // User has disabled local models, so we just make sure other settings are correct.
-
-        if (context.options.local_files_only) {
-            throw Error(
-                'Invalid configuration detected: local models are disabled (`env.allowLocalModels=false`) but you have requested to only use local models (`local_files_only=true`).',
-            );
-        } else if (!context.settings.allowRemoteModels) {
-            throw Error(
-                'Invalid configuration detected: both local and remote models are disabled. Fix by setting `env.allowLocalModels` or `env.allowRemoteModels` to `true`.',
-            );
-        }
-    }
+    validateSources(context);
 
     // Explicit load scopes deduplicate within one startup or lazy load.
     // Plain callbacks use the global in-flight map to share transfers.

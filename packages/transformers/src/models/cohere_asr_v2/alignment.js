@@ -13,38 +13,68 @@ function minFrames(labels) {
 }
 
 // Viterbi over alternating blank/label states. A skip of two states is
-// legal only between different labels; store the chosen step for backtracking.
+// legal only between different labels. Small rectangles store the chosen steps.
+// For larger ones, propagate the midpoint ancestor instead. Once the end state
+// is known, trace the two smaller rectangles through that exact midpoint.
 function alignFrames(frames, labels, blank, openEnd = false) {
-    const states = 2 * labels.length + 1;
-    const count = frames.length;
-    const steps = new Uint8Array(count * states);
-    let previous = new Float32Array(states).fill(-Infinity);
-    let current = new Float32Array(states);
-    previous[0] = 0;
-    for (let t = 0; t < count; ++t) {
-        for (let s = 0; s < states; ++s) {
-            const id = s % 2 ? labels[s >> 1] : blank;
-            let step = 0;
-            if (s && previous[s - 1] > previous[s]) step = 1;
-            if (s > 1 && id !== blank && id !== labels[(s >> 1) - 1] && previous[s - 2] > previous[s - step]) step = 2;
-            current[s] = previous[s - step] + frames[t][id];
-            steps[t * states + s] = step;
-        }
-        [previous, current] = [current, previous];
-    }
-    let s = previous[states - 1] > previous[states - 2] ? states - 1 : states - 2;
-    if (openEnd) {
-        // A suffix of zero-cost frames can finish from any reachable state.
-        // Backtrack directly from the best one instead of materializing that suffix.
-        s = 0;
-        for (let i = 1; i < states; ++i) if (previous[i] >= previous[s]) s = i;
-    }
-    const path = new Int32Array(count);
-    for (let t = count - 1; t >= 0; --t) {
-        path[t] = s % 2 ? labels[s >> 1] : blank;
-        s -= steps[t * states + s];
-    }
+    const path = new Int32Array(frames.length);
+    trace(0, frames.length, 0, 2 * labels.length, 0, true);
     return path;
+
+    function trace(start, end, low, high, initialScore, chooseEnd) {
+        const count = end - start;
+        const states = high - low + 1;
+        const mid = start + Math.floor(count / 2);
+        const small = count === 1 || count * states <= 8192;
+        const steps = small ? new Uint8Array(count * states) : null;
+        let ancestors = small ? null : new Int32Array(states);
+        let midpointScores;
+        let previous = new Float32Array(states).fill(-Infinity);
+        let current = new Float32Array(states);
+        previous[0] = initialScore;
+        for (let t = start; t < end; ++t) {
+            // Descend so predecessor ancestors have not yet been overwritten.
+            for (let s = states - 1; s >= 0; --s) {
+                const state = low + s;
+                const id = state % 2 ? labels[state >> 1] : blank;
+                let step = 0;
+                if (s && previous[s - 1] > previous[s]) step = 1;
+                if (s > 1 && id !== blank && id !== labels[(state >> 1) - 1] && previous[s - 2] > previous[s - step])
+                    step = 2;
+                current[s] = previous[s - step] + frames[t][id];
+                if (steps) steps[(t - start) * states + s] = step;
+                else if (t === mid - 1) ancestors[s] = s;
+                else if (t >= mid) ancestors[s] = ancestors[s - step];
+            }
+            [previous, current] = [current, previous];
+            if (!steps && t === mid - 1) midpointScores = previous.slice();
+        }
+        let s = states - 1;
+        if (chooseEnd && openEnd) {
+            // A suffix of zero-cost frames can finish from any reachable state.
+            // Backtrack directly from the best one instead of materializing that suffix.
+            s = 0;
+            for (let i = 1; i < states; ++i) if (previous[i] >= previous[s]) s = i;
+        } else if (chooseEnd && previous[s - 1] >= previous[s]) {
+            // A complete path may end on either the last label or the final blank.
+            --s;
+        }
+        if (steps) {
+            for (let t = end - 1; t >= start; --t) {
+                const state = low + s;
+                path[t] = state % 2 ? labels[state >> 1] : blank;
+                s -= steps[(t - start) * states + s];
+            }
+            return;
+        }
+        const split = low + ancestors[s];
+        const score = midpointScores[ancestors[s]];
+        // Release score rows before descending. Only the output path and
+        // linear state vectors are needed outside the bounded step tables.
+        previous = current = midpointScores = ancestors = null;
+        trace(start, mid, low, split, initialScore, false);
+        trace(mid, end, split, low + s, score, false);
+    }
 }
 
 function spansFromPath(path, end, blank) {
@@ -75,6 +105,9 @@ function alignChunks(chunks, labels, blank) {
     // Look ahead two chunks. Commit a cut only between blanks: a label
     // straddling the cut must be aligned again with the following chunk.
     for (let cut = 1; cut <= chunks.length && spans.length < labels.length; ++cut) {
+        // Two unsuccessful cuts: solve the remaining suffix once instead of
+        // retrying successively larger prefixes. trace bounds its workspace.
+        if (cut - first > 2) cut = chunks.length;
         const last = Math.min(cut + 2, chunks.length);
         const frames = chunks.slice(first, last).flat();
         // At most one label per real frame, with an extra blank between repeats.
