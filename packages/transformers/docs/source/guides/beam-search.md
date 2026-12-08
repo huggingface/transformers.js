@@ -26,6 +26,10 @@ console.log(tokenizer.batch_decode(sequences, { skip_special_tokens: true }));
 by input, then by descending hypothesis score. Use left padding for batched
 decoder-only inputs.
 
+A model's own `generation_config.json` can set `num_beams` (many Marian and
+summarization checkpoints use 4). Those defaults now apply, so such models use
+beam search unless you pass `num_beams: 1`.
+
 Completed hypotheses are ranked by cumulative token log probability divided by
 generated length raised to `length_penalty`. Prompt tokens are excluded from
 this length. Positive penalties favor longer continuations; negative penalties
