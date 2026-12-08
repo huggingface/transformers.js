@@ -20,7 +20,7 @@ import { logger } from '../utils/logger.js';
  * @param {import('../utils/hub.js').PretrainedModelOptions} options Additional options for loading the model.
  * @param {boolean} [cache_config=false] Whether to compute cache shapes for GPU-pinned outputs.
  * @param {string} [session_name] The name of the session (used to determine cache shapes).
- * @returns {Promise<{buffer_or_path: Uint8Array|string, session_options: Object, session_config: Object}>} A Promise that resolves to the data needed to create an InferenceSession object.
+ * @returns {Promise<{buffer_or_path: Uint8Array|string, session_options: Object, session_config: Object, external_data: Array<string|{path: string, data: Uint8Array}>}>} A Promise that resolves to the data needed to create an InferenceSession object.
  * @private
  */
 async function getSession(
@@ -128,28 +128,35 @@ async function getSession(
         dtype: selectedDtype,
         device: selectedDevice,
     };
-    return { buffer_or_path, session_options, session_config };
+    return { buffer_or_path, session_options, session_config, external_data: externalData };
 }
 
 /**
  * If creating a session failed because the runtime ran out of memory, returns an error
- * that says which model file was being loaded and how to load a smaller one.
+ * that says which model file was being loaded and suggests a smaller export.
  * @param {any} error The error thrown while creating the session.
  * @param {string} fileName The name of the model file.
  * @param {{dtype: string, device: string}} session_config The dtype and device of the session.
  * @param {Uint8Array|string} buffer_or_path The model buffer or path.
+ * @param {Array<string|{path: string, data: any}>} external_data The external data files of the model.
  * @returns {Error|null} The new error, or `null` if `error` is not an out-of-memory error.
  * @private
  */
-function outOfMemoryError(error, fileName, { dtype, device }, buffer_or_path) {
+function outOfMemoryError(error, fileName, { dtype, device }, buffer_or_path, external_data) {
     const message = String(error?.message ?? error);
     if (!/bad_alloc|failed to allocate/i.test(message)) {
         return null;
     }
-    const size = buffer_or_path instanceof Uint8Array ? `, ${(buffer_or_path.byteLength / 1e9).toFixed(2)} GB` : '';
+    // The size is only given if it is known for the model file and all of its external data files.
+    const files = [buffer_or_path, ...external_data.map((file) => (typeof file === 'string' ? file : file.data))];
+    let size = '';
+    if (files.every((file) => file instanceof Uint8Array)) {
+        const bytes = files.reduce((sum, file) => sum + file.byteLength, 0);
+        size = `, ${(bytes / 1e9).toFixed(2)} GB${external_data.length > 0 ? ' including external data' : ''}`;
+    }
     return new Error(
-        `Not enough memory to load the "${fileName}" model (dtype "${dtype}"${size}) on device "${device}". ` +
-            'Try a dtype with smaller weights, such as "fp16" or "q8", if the model provides one. ' +
+        `Not enough memory to load the "${fileName}" model (dtype "${dtype}"${size}) on the configured device "${device}". ` +
+            'Check whether the model provides a smaller export, for example with a different dtype. ' +
             `Original error: ${message}`,
         { cause: error },
     );
@@ -171,7 +178,7 @@ export async function constructSessions(pretrained_model_name_or_path, names, op
         await Promise.all(
             Object.keys(names).map(async (name) => {
                 const cache_config = cache_sessions?.[name] ?? false;
-                const { buffer_or_path, session_options, session_config } = await getSession(
+                const { buffer_or_path, session_options, session_config, external_data } = await getSession(
                     pretrained_model_name_or_path,
                     names[name],
                     options,
@@ -182,7 +189,7 @@ export async function constructSessions(pretrained_model_name_or_path, names, op
                 try {
                     session = await createInferenceSession(buffer_or_path, session_options, session_config);
                 } catch (error) {
-                    throw outOfMemoryError(error, names[name], session_config, buffer_or_path) ?? error;
+                    throw outOfMemoryError(error, names[name], session_config, buffer_or_path, external_data) ?? error;
                 }
                 return [name, session];
             }),
