@@ -13,8 +13,11 @@ export async function get_tokenizer_files(modelId, options = {}) {
         throw new Error('modelId is required for get_tokenizer_files');
     }
 
-    const metadata = await get_file_metadata(modelId, 'tokenizer_config.json', options);
-    if (metadata.exists) {
+    // Cohere's decoder prompt requires the root tokenizer even when inspecting an incomplete cache.
+    if (
+        options.config?.model_type === 'cohere_asr_v2' ||
+        (await get_file_metadata(modelId, 'tokenizer_config.json', options)).exists
+    ) {
         return ['tokenizer.json', 'tokenizer_config.json'];
     }
 

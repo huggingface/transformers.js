@@ -1,6 +1,9 @@
 import { pipeline, AutomaticSpeechRecognitionPipeline, Tensor } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
 import { fileURLToPath } from "node:url";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { jest } from "@jest/globals";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
@@ -17,6 +20,27 @@ export default () => {
         pipe = await pipeline(PIPELINE_ID, model, { dtype: "fp32", local_files_only: true });
       });
       afterAll(() => pipe?.dispose());
+
+      it("fetches config.json once when starting from a cold Hub repository", async () => {
+        const fetch = jest.fn(async (url) => {
+          const file = new URL(url).pathname.split("/resolve/main/")[1];
+          return new Response(await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url)));
+        });
+        const cache_dir = await mkdtemp(join(tmpdir(), "cohere-cold-start-"));
+        let cold;
+        try {
+          cold = await pipeline(PIPELINE_ID, "test/cold-cohere-asr", {
+            dtype: "fp32",
+            cache_dir,
+            env: { fetch, allowLocalModels: false },
+          });
+          expect(await cold(new Float32Array(4000))).toEqual({ text: "word word" });
+          expect(fetch.mock.calls.filter(([url, init]) => String(url).endsWith("/config.json") && !new Headers(init?.headers).has("range"))).toHaveLength(1);
+        } finally {
+          await cold?.dispose();
+          await rm(cache_dir, { recursive: true, force: true });
+        }
+      });
 
       it("resolves the prompt slots without tokenizing the template", () => {
         const processor = pipe.processor;

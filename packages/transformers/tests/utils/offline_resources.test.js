@@ -165,8 +165,18 @@ describe("required offline tokenizers", () => {
       const key = (file) => context.resolve(model, file, cache).proposedCacheKey;
       const cacheFixture = async (file) => entries.set(key(file), await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url)));
       const required = ["config.json", "generation_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"];
-      for (const file of required) await cacheFixture(file);
+      for (const file of required.filter((file) => file !== "tokenizer_config.json")) await cacheFixture(file);
       const alignment = ["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"];
+      await cacheFixture("processor_config.json");
+      for (const file of alignment) await cacheFixture(file);
+      for (const include_optional_files of [true, false]) {
+        const partial = await ModelRegistry.is_pipeline_cached_files("asr", model, { ...options, include_optional_files });
+        expect(partial.allCached).toBe(false);
+        expect(partial.files.filter((f) => !f.cached)).toEqual([{ file: "tokenizer_config.json", cached: false }]);
+      }
+      await expect(pipeline("asr", model, options)).rejects.toBeInstanceOf(ModelFileNotFoundError);
+      await cacheFixture("tokenizer_config.json");
+      for (const file of ["processor_config.json", ...alignment]) entries.delete(key(file));
       const status = () => ModelRegistry.is_pipeline_cached_files("asr", model, options);
       expect((await status()).files.filter((f) => !f.cached).map((f) => f.file)).toEqual(["processor_config.json", ...alignment]);
       await cacheFixture("processor_config.json");

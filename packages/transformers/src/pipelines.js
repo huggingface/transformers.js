@@ -146,8 +146,20 @@ export async function pipeline(
         env,
     };
 
-    // Determine which files the model needs
-    const expected_files = await get_pipeline_files(task, model, { ...load_options, include_optional_files: false });
+    // Load the config once for both discovery and construction. Aggregate progress
+    // needs the file sizes from discovery, so replay config events once those are known.
+    const configEvents = [];
+    const resolvedConfig =
+        config ??
+        (await AutoConfig.from_pretrained(model, {
+            ...load_options,
+            progress_callback: progress_callback ? (event) => configEvents.push(event) : undefined,
+        }));
+    const expected_files = await get_pipeline_files(task, model, {
+        ...load_options,
+        config: resolvedConfig,
+        include_optional_files: false,
+    });
 
     /** @type {import('./utils/core.js').FilesLoadingMap} */
     let files_loading = {};
@@ -158,7 +170,7 @@ export async function pipeline(
                 expected_files.map(async (file) => get_file_metadata(model, file, load_options)),
             );
             metadata.forEach((m, i) => {
-                if (m.exists) {
+                if (m.exists && !(config && expected_files[i] === 'config.json')) {
                     files_loading[expected_files[i]] = {
                         loaded: 0,
                         total: m.size ?? 0,
@@ -180,6 +192,7 @@ export async function pipeline(
         use_external_data_format,
         session_options,
     };
+    for (const event of configEvents) pretrainedOptions.progress_callback(event);
 
     // Determine which components to load based on the expected files
     const hasTokenizer = expected_files.includes('tokenizer.json');
@@ -194,7 +207,6 @@ export async function pipeline(
     const modelClasses = pipelineInfo.model;
     let modelPromise;
     if (Array.isArray(modelClasses)) {
-        const resolvedConfig = config ?? (await AutoConfig.from_pretrained(model, pretrainedOptions));
         const { model_type } = resolvedConfig;
         const matchedClass = modelClasses.find((cls) => cls.supports(model_type));
         if (!matchedClass) {
@@ -205,7 +217,7 @@ export async function pipeline(
         }
         modelPromise = matchedClass.from_pretrained(model, { ...pretrainedOptions, config: resolvedConfig });
     } else {
-        modelPromise = modelClasses.from_pretrained(model, pretrainedOptions);
+        modelPromise = modelClasses.from_pretrained(model, { ...pretrainedOptions, config: resolvedConfig });
     }
 
     // Load all components in parallel

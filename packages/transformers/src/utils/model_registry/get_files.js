@@ -12,17 +12,15 @@ import { get_processor_files } from './get_processor_files.js';
  */
 export async function get_files(modelId, options = {}) {
     const { include_tokenizer = true, include_processor = true } = options;
-    const files = await get_model_files(modelId, options);
+    const resolved = { ...options, config: await get_config(modelId, options) };
+    const files = await get_model_files(modelId, resolved);
 
     if (include_tokenizer) {
-        const tokenizerFiles = await get_tokenizer_files(modelId, options);
+        const tokenizerFiles = await get_tokenizer_files(modelId, resolved);
         files.push(...tokenizerFiles);
     }
     if (include_processor) {
-        const processorFiles = await get_processor_files(modelId, {
-            ...options,
-            config: await get_config(modelId, options),
-        });
+        const processorFiles = await get_processor_files(modelId, resolved);
         files.push(...processorFiles);
     }
 
