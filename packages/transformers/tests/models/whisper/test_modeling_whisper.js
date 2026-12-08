@@ -165,17 +165,14 @@ export default () => {
 
     // Helper function to stub `super.generate`, returning a new KV cache for every seek pass.
     // A supplied cache is updated in place and handed back as the same object, so mirror that here.
-    // `undisposed_at_call` records, at the start of each call, how many earlier caches were not yet disposed.
-    let undisposed_at_call;
-    function mockSuperGenerate(generated = [100n, 200n]) {
+    // `createDispose` makes each new cache's `dispose`, given the cache's index.
+    function mockSuperGenerate(generated = [100n, 200n], createDispose = () => jest.fn(async () => {})) {
       const caches = [];
-      undisposed_at_call = [];
       jest.spyOn(PreTrainedModel.prototype, "generate").mockImplementation(async (params) => {
-        undisposed_at_call.push(caches.filter((cache) => cache !== params.past_key_values && cache.dispose.mock.calls.length === 0).length);
         const tokens = [...init_tokens.map(BigInt), ...generated, BigInt(eos_token_id)];
         const sequences = new Tensor("int64", tokens, [1, tokens.length]);
         if (!params.generation_config.return_dict_in_generate) return sequences;
-        const past_key_values = params.past_key_values ?? { dispose: jest.fn(async () => {}) };
+        const past_key_values = params.past_key_values ?? { dispose: createDispose(caches.length) };
         caches.push(past_key_values);
         return { sequences, past_key_values };
       });
@@ -192,18 +189,29 @@ export default () => {
     it(
       "disposes the KV cache of every seek pass with token timestamps",
       async () => {
-        const caches = mockSuperGenerate();
+        // The first pass's disposal stays pending until released, so the second pass must wait for it
+        let release;
+        const released = new Promise((resolve) => (release = resolve));
+        const caches = mockSuperGenerate(undefined, (index) => (index === 0 ? jest.fn(() => released) : jest.fn(async () => {})));
         const model = createModel();
 
-        const output = await model.generate({ inputs, decoder_input_ids: init_tokens, return_timestamps: true, return_token_timestamps: true });
+        const generation = model.generate({ inputs, decoder_input_ids: init_tokens, return_timestamps: true, return_token_timestamps: true });
+        for (let i = 0; i < 100 && caches[0]?.dispose.mock.calls.length !== 1; ++i) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(caches[0].dispose).toHaveBeenCalledTimes(1);
+        expect(PreTrainedModel.prototype.generate).toHaveBeenCalledTimes(1);
 
+        release();
+        const output = await generation;
+
+        expect(PreTrainedModel.prototype.generate).toHaveBeenCalledTimes(2);
         expect(output.sequences.dims).toEqual([1, init_tokens.length + 5]);
         expect(caches).toHaveLength(2);
         for (const cache of caches) {
           expect(cache.dispose).toHaveBeenCalledTimes(1);
         }
-        // Each pass's cache is freed before the next pass starts
-        expect(undisposed_at_call).toEqual([0, 0]);
       },
       MAX_TEST_EXECUTION_TIME,
     );
