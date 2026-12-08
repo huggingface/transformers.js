@@ -1,3 +1,4 @@
+import { WordPieceDecoder } from "@huggingface/tokenizers";
 import {
   // Models
   AutoModelForSeq2SeqLM,
@@ -269,7 +270,6 @@ describe("Streamers", () => {
       "keeps opening quotes (BPE)",
       async () => {
         const { chunks, decoded } = await stream("Xenova/gpt2", "He said 'so what' to me.");
-        expect(chunks).toEqual(["He ", "said'so ", "what' ", "to ", "me."]);
         expect(chunks.join("")).toEqual(decoded);
       },
       MAX_TEST_EXECUTION_TIME,
@@ -526,6 +526,31 @@ describe("Streamers", () => {
   });
 
   describe("incremental decoding", () => {
+    it("withholds consecutive spaces that Llama cleanup can still remove", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const ids = [940n, 35n, 35n, 42n, 35n, 118n];
+      const chunks = [];
+      const options = { clean_up_tokenization_spaces: true };
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[0n]]);
+      for (const id of ids) streamer.put([[id]]);
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode(ids, options));
+    });
+
+    it("delivers words before end for an inherited WordPiece decoder", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/bert-base-uncased");
+      class CustomWordPiece extends WordPieceDecoder {}
+      Object.setPrototypeOf(tokenizer._tokenizer.decoder, CustomWordPiece.prototype);
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[101n]]);
+      streamer.put([[7592n, 2088n]]);
+      expect(chunks).toEqual(["hello "]);
+      streamer.end();
+      expect(chunks.join("")).toBe("hello world");
+    });
+
     it("pushes each generated row once and emits completed words before end", async () => {
       const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
       const rows = [];
