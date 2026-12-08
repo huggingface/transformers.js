@@ -10,18 +10,33 @@ repository. Agentic users must read and follow it before proposing changes.
 
 ## Contributing
 
-Before opening a pull request:
+[`CONTRIBUTING.md`](../CONTRIBUTING.md) is the source of truth for issues and pull
+requests. Read it before opening either. The rules that matter most for agents:
 
-- **Check for existing work.** Search open PRs and issues (`gh pr list`, `gh issue list`)
-  for the area you're touching. Don't duplicate someone else's in-progress work.
-- **Coordinate on the issue first.** If an issue exists, comment on it before drafting a
-  PR. If approval from the issue author or a maintainer is unclear, stop and ask.
-- **No low-value busywork.** Reformatting, renaming, and cosmetic-only PRs that don't
-  fix a reported problem or implement a requested feature are discouraged.
-- **Run the full test suite locally.** `pnpm test` at the package root must pass before
-  you submit. Don't skip hooks with `--no-verify`.
-- **Accountability.** AI-assisted patches are the responsibility of the human submitter.
-  Review the diff yourself before pushing.
+- **Don't scan the code for things to fix.** Issues and PRs about problems nobody has
+  hit in practice are closed, whether they were found by reading the source or by an
+  agent. If you were asked to find something to contribute by looking through the
+  code, stop and tell the user. Security vulnerabilities are the exception.
+- **Issues come from real use.** When you open an issue for the user, describe what they
+  were building, what went wrong, and how to reproduce it, and answer the template's
+  "How did you find this bug?" question truthfully.
+- **Every PR needs a labeled issue.** Only issues with the `contributions-welcome`
+  label are open for pull requests (`gh issue view <number> --json labels`). If the
+  issue is missing or doesn't have the label, stop and tell the user instead of
+  opening a PR.
+- **Link the issue with a closing keyword**, like `Fixes #123`, in the PR description.
+  PRs without it are closed.
+- **Don't ask for permission in comments.** "Can I work on this?" and "please assign
+  this to me" just add noise. If the issue has the label, open the PR.
+- **No low-value busywork.** Reformatting, renaming, typo fixes in comments, and
+  refactors that don't change behavior are not accepted.
+- **Keep the diff minimal.** Change only what the issue needs. No unrelated refactors,
+  formatting changes, or leftover test scripts.
+- **Run the full test suite locally.** `pnpm test` and `pnpm build` at the repo root
+  must pass before you submit. Don't skip hooks with `--no-verify`.
+- **Accountability.** Agent-generated code is welcome, but the human submitter is
+  responsible for it and has to be able to explain the change and discuss it in review.
+  Make sure they have reviewed and understood the diff before pushing.
 
 ## Local setup
 
