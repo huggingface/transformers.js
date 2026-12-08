@@ -9,7 +9,6 @@ import {
     WhisperTimeStampLogitsProcessor,
 } from '../../generation/logits_process.js';
 import { medianFilter, dynamic_time_warping } from '../../utils/maths.js';
-import { mergeArrays } from '../../utils/core.js';
 import { ModelOutput } from '../modeling_outputs.js';
 import { logger } from '../../utils/logger.js';
 
@@ -177,7 +176,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                 // @ts-expect-error TS2345
                 outputs,
                 generation_config.alignment_heads,
-                generation_config.num_frames,
+                // num_frames counts mel frames; the encoder halves them
+                generation_config.num_frames == null ? null : Math.floor(generation_config.num_frames / 2),
                 0.02,
                 init_tokens.length,
             );
@@ -202,6 +202,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
         // input_features shape: [batch=1, n_mels, total_frames]
         const input_features = inputs;
         const total_frames = input_features.dims[2];
+        // The features are padded to 30 s; the pipeline passes the length of the audio itself.
+        const content_frames = Math.min(generation_config.num_frames ?? total_frames, total_frames);
 
         // The encoder downsamples by input_stride (=2 for whisper), so:
         //   num_segment_frames = input_stride * max_source_positions = 3000 mel frames per segment
@@ -265,7 +267,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                 outputs['token_timestamps'] = this._extract_token_timestamps(
                     outputs,
                     generation_config.alignment_heads,
-                    Math.floor((seek_end - seek) / input_stride),
+                    // Only the audio itself, not the padding that fills the segment up to 30 s
+                    Math.max(Math.floor((Math.min(seek_end, content_frames) - seek) / input_stride), 1),
                     0.02,
                     init_tokens.length,
                 );
@@ -483,26 +486,58 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
         for (let batch_idx = 0; batch_idx < timestampsShape[0]; ++batch_idx) {
             // NOTE: Since we run only one batch at a time, we can squeeze to get the same dimensions
             // as the python implementation
-            const matrix = batchedMatrices[batch_idx].neg().squeeze_(0);
-            const [text_indices, time_indices] = dynamic_time_warping(matrix.tolist());
+            const matrix = batchedMatrices[batch_idx].neg().squeeze_(0).tolist();
+            const [text_indices, time_indices] = dynamic_time_warping(matrix);
 
-            const diffs = Array.from(
-                { length: text_indices.length - 1 },
-                (v, i) => text_indices[i + 1] - text_indices[i],
-            );
-            const jumps = mergeArrays([1], diffs).map((x) => !!x); // convert to boolean
+            // DTW gives each row a run of frames, and a row starts where the previous one ends.
+            // Taken as the token's start, that is early, and after a pause it is inside the pause
+            // (for the first row, always frame 0). Within its run, a row's attention peaks where its
+            // token starts. So a row starts:
+            // - `max_lead` before the strongest `peak_window` frames of its run, but
+            // - no earlier than the run itself, and
+            // - no earlier than the next row's start minus `max_rows` median run lengths, for models
+            //   whose attention for a word after a pause peaks inside the pause.
+            const max_lead = Math.round(0.2 / time_precision); // frames
+            const peak_window = 5; // frames on each side
+            const max_rows = 2;
 
-            const jump_times = [];
-            for (let i = 0; i < jumps.length; ++i) {
-                if (jumps[i]) {
-                    // NOTE: No point in rounding here, since we set to Float32Array later
-                    jump_times.push(time_indices[i] * time_precision);
+            const num_rows = matrix.length;
+            const run_start = new Array(num_rows).fill(-1);
+            const run_end = new Array(num_rows).fill(-1);
+            for (let i = 0; i < text_indices.length; ++i) {
+                const row = text_indices[i];
+                if (run_start[row] < 0) run_start[row] = time_indices[i];
+                run_end[row] = time_indices[i];
+            }
+            const run_lengths = run_start.map((start, row) => run_end[row] - start + 1).sort((a, b) => a - b);
+            const median_run = run_lengths[num_rows >> 1];
+
+            const row_times = [];
+            for (let row = 0; row < num_rows; ++row) {
+                const start = run_start[row];
+                const end = run_end[row];
+                // Strongest stretch of the run (negated attention: lower is stronger)
+                let peak = start;
+                let best = Infinity;
+                for (let j = start; j <= end; ++j) {
+                    let sum = 0;
+                    const lo = Math.max(start, j - peak_window);
+                    const hi = Math.min(end, j + peak_window);
+                    for (let k = lo; k <= hi; ++k) sum += matrix[row][k];
+                    if (sum / (hi - lo + 1) < best) {
+                        best = sum / (hi - lo + 1);
+                        peak = j;
+                    }
                 }
+                const next_start = row + 1 < num_rows ? run_start[row + 1] : end + 1;
+                const frame = Math.max(start, peak - max_lead, next_start - max_rows * median_run);
+                // NOTE: No point in rounding here, since we set to Float32Array later
+                row_times.push(Math.max(frame * time_precision, row_times.at(-1) ?? 0));
             }
 
             // Prompt tokens get 0; each generated token gets the time of the row that predicted it.
             const padded = new Array(num_skipped_rows + 1).fill(0);
-            padded.push(...jump_times);
+            padded.push(...row_times);
             timestamps[batch_idx].data.set(padded.slice(0, timestampsShape[1]));
         }
 
