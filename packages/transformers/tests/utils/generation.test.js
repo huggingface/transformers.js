@@ -526,6 +526,32 @@ describe("Streamers", () => {
   });
 
   describe("incremental decoding", () => {
+    it.each(["hello 😀 😀 😀", "code = { [ ("])("streams completed words before symbols in %s", async (text) => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const chunks = [];
+      const options = { clean_up_tokenization_spaces: true };
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => chunks.push(chunk) });
+      const ids = tokenizer.encode(text, { add_special_tokens: false });
+      streamer.put([[0n]]);
+      for (const id of ids) streamer.put([[BigInt(id)]]);
+      expect(chunks.join("")).toBe(text.slice(0, text.lastIndexOf(" ") + 1));
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode(ids, options));
+    });
+
+    it("delivers words before end for a custom ByteLevel text decoder", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      class CustomTextDecoder extends TextDecoder {}
+      tokenizer._tokenizer.decoder.text_decoder = new CustomTextDecoder();
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[0n]]);
+      for (const id of tokenizer.encode("hello world", { add_special_tokens: false })) streamer.put([[BigInt(id)]]);
+      expect(chunks).toEqual(["hello "]);
+      streamer.end();
+      expect(chunks.join("")).toBe("hello world");
+    });
+
     it("withholds consecutive spaces that Llama cleanup can still remove", async () => {
       const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
       const ids = [940n, 35n, 35n, 42n, 35n, 118n];

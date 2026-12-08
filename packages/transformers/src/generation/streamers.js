@@ -97,7 +97,9 @@ function createDecodeStream(tokenizer, options) {
             decoder.decode !== prototype.decode ||
             decoder.decode_chain !== prototype.decode_chain ||
             (decoder instanceof ByteLevelDecoder &&
-                decoder.convert_tokens_to_string !== prototype.convert_tokens_to_string)
+                (decoder.convert_tokens_to_string !== prototype.convert_tokens_to_string ||
+                    Object.getPrototypeOf(decoder.text_decoder) !== TextDecoder.prototype ||
+                    decoder.text_decoder.decode !== TextDecoder.prototype.decode))
         ) {
             return null;
         }
@@ -122,13 +124,12 @@ function lastPrintableSpace(text, streamer) {
         true;
     if (!clean_up) return text.lastIndexOf(' ');
 
-    // Wait for the next word to establish the boundary. Spaces and apostrophes
-    // alone can't establish it: several spaces can disappear in chained cleanup.
-    // A lone "n" may also become the start of "n't".
-    const wordStart = /[\p{L}\p{N}]/uy;
+    // Adjacent spaces and apostrophes may disappear in chained cleanup. A lone
+    // "n" may become "n't". Other visible characters, including emoji and code
+    // symbols, establish the boundary just as a letter does.
     for (let i = text.lastIndexOf(' '); i >= 0; i = text.lastIndexOf(' ', i - 1)) {
-        wordStart.lastIndex = i + (text[i + 1] === 'n' ? 2 : 1);
-        if (wordStart.test(text)) return i;
+        const next = text[i + (text[i + 1] === 'n' ? 2 : 1)];
+        if (next && next !== ' ' && next !== "'") return i;
         if (i === 0) break;
     }
     return -1;
