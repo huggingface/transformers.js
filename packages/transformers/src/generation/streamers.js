@@ -127,13 +127,18 @@ function lastPrintableSpace(text, streamer) {
     // An incomplete UTF-8 character can still disappear (e.g. a split BOM).
     if (text.endsWith('\uFFFD')) text = text.slice(0, -1);
 
-    // Adjacent spaces and apostrophes may disappear in chained cleanup. A lone
-    // "n" may become "n't". An opening quote followed by two letters is past
-    // every incomplete contraction prefix, including "'v" and "'r".
+    // Adjacent spaces and apostrophes may disappear in chained cleanup.
     for (let i = text.lastIndexOf(' '); i >= 0; i = text.lastIndexOf(' ', i - 1)) {
-        if (text[i + 1] === "'" && /^'\p{L}{2}/u.test(text.slice(i + 1))) return i;
-        const next = text[i + (text[i + 1] === 'n' ? 2 : 1)];
-        if (next && next !== ' ' && next !== "'") return i;
+        if (text[i + 1] === "'") {
+            // A bare quote can still form a contraction. Once another character
+            // arrives, only 'v and 'r can still grow into 've and 're.
+            const afterQuote = text[i + 2];
+            const partialContraction = (afterQuote === 'v' || afterQuote === 'r') && i + 3 === text.length;
+            if (afterQuote && afterQuote !== ' ' && !partialContraction) return i;
+        } else {
+            const next = text[i + (text[i + 1] === 'n' ? 2 : 1)];
+            if (next && next !== ' ' && next !== "'") return i;
+        }
         if (i === 0) break;
     }
     return -1;
