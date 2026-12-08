@@ -47,3 +47,25 @@ body:
           1.
           2.
           3.
+
+  - type: dropdown
+    id: how-found
+    validations:
+      required: true
+    attributes:
+      label: How did you find this bug?
+      description: We favor bugs that people hit in real use. Reports of potential problems found by reading or scanning the code will most likely be closed.
+      options:
+        - I ran into it while building or running my own project
+        - Someone using my project reported it to me
+        - By reading the transformers.js source code
+        - With an automated tool (e.g., an AI agent or static analysis)
+        - Other (please explain below)
+
+  - type: textarea
+    id: context
+    validations:
+      required: true
+    attributes:
+      label: Real-world context
+      description: What were you building when you ran into this, and how does it affect you? If you found a workaround or already know the cause, please share it here.
