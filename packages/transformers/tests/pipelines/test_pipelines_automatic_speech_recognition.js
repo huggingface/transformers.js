@@ -132,18 +132,18 @@ export default () => {
             const target = {
               text: " I have a dream. Good one day. This nation will rise up. Live out the true meaning of its dream.",
               chunks: [
-                { text: " I", timestamp: [0, 1.36] },
-                { text: " have", timestamp: [1.36, 1.68] },
-                { text: " a", timestamp: [1.68, 1.94] },
-                { text: " dream.", timestamp: [1.94, 2.54] },
+                { text: " I", timestamp: [1.02, 1.36] },
+                { text: " have", timestamp: [1.36, 1.7] },
+                { text: " a", timestamp: [1.7, 1.94] },
+                { text: " dream.", timestamp: [1.94, 2.74] },
                 { text: " Good", timestamp: [3.74, 3.98] },
-                { text: " one", timestamp: [3.98, 4.18] },
-                { text: " day.", timestamp: [4.18, 4.8] },
-                { text: " This", timestamp: [4.84, 6.56] },
-                { text: " nation", timestamp: [6.56, 7.2] },
-                { text: " will", timestamp: [7.2, 7.84] },
-                { text: " rise", timestamp: [7.84, 8.3] },
-                { text: " up.", timestamp: [8.3, 9.24] },
+                { text: " one", timestamp: [3.98, 4.3] },
+                { text: " day.", timestamp: [4.3, 4.8] },
+                { text: " This", timestamp: [5.96, 6.66] },
+                { text: " nation", timestamp: [6.66, 7.26] },
+                { text: " will", timestamp: [7.26, 7.84] },
+                { text: " rise", timestamp: [7.84, 9.24] },
+                { text: " up.", timestamp: [9.24, 9.24] },
                 { text: " Live", timestamp: [10.2, 10.56] },
                 { text: " out", timestamp: [10.56, 10.98] },
                 { text: " the", timestamp: [10.98, 11.02] },
@@ -158,33 +158,24 @@ export default () => {
           },
           MAX_TEST_EXECUTION_TIME,
         );
-        describe.each([1, 2])("word timestamps with %i beam(s)", (num_beams) => {
-          const silenceSeconds = 1;
-          let originalStart;
-          let paddedStart;
-
-          beforeAll(async () => {
-            const silenceSamples = silenceSeconds * pipe.processor.feature_extractor.config.sampling_rate;
-            const paddedAudio = new Float32Array(audio.length + silenceSamples);
-            paddedAudio.set(audio, silenceSamples);
+        it.each([1, 2])(
+          "transcribe w/ return_timestamps='word' after leading silence (num_beams=%i)",
+          async (num_beams) => {
+            // A second of silence before the speech moves the first word by a second, and no
+            // word starts inside the silence.
             const options = { return_timestamps: "word", language: "en", task: "transcribe", num_beams };
-            const original = await pipe(audio, options);
-            const padded = await pipe(paddedAudio, options);
-            const firstWord = original.chunks[0];
-            const paddedFirstWord = padded.chunks[0];
-            expect(firstWord.text.trim()).toBe("I");
-            expect(paddedFirstWord.text.trim()).toBe("I");
-            originalStart = firstWord.timestamp[0];
-            paddedStart = paddedFirstWord.timestamp[0];
-            expect(Number.isFinite(originalStart)).toBe(true);
-            expect(Number.isFinite(paddedStart)).toBe(true);
-          }, MAX_TEST_EXECUTION_TIME);
-
-          // See #1809: the first word currently starts at zero even with leading silence.
-          it.failing("moves the first word's start when silence is added", () => {
-            expect(paddedStart - originalStart).toBeCloseTo(silenceSeconds, 1);
-          });
-        });
+            const padded = new audio.constructor(16000 + audio.length);
+            padded.set(audio, 16000);
+            const output = await pipe(audio, options);
+            const padded_output = await pipe(padded, options);
+            expect(padded_output.text).toEqual(output.text);
+            expect(padded_output.chunks[0].timestamp[0]).toBeCloseTo(output.chunks[0].timestamp[0] + 1, 1);
+            for (const chunk of padded_output.chunks) {
+              expect(chunk.timestamp[0]).toBeGreaterThanOrEqual(1);
+            }
+          },
+          MAX_TEST_EXECUTION_TIME,
+        );
         it(
           "translate",
           async () => {
@@ -246,6 +237,9 @@ export default () => {
               ],
             };
             expect(output).toBeCloseToNested(target, 1);
+            for (const chunk of output.chunks) {
+              expect(chunk.timestamp[1]).toBeLessThanOrEqual(audio.length / 16000);
+            }
           },
           MAX_TEST_EXECUTION_TIME,
         );
@@ -256,19 +250,19 @@ export default () => {
             const target = {
               text: " I have a dream that one day this nation will rise up and live out the true meaning of its creed.",
               chunks: [
-                { text: " I", timestamp: [0, 1.4] },
+                { text: " I", timestamp: [0.92, 1.4] },
                 { text: " have", timestamp: [1.4, 1.7] },
                 { text: " a", timestamp: [1.7, 1.88] },
-                { text: " dream", timestamp: [1.88, 2.4] },
-                { text: " that", timestamp: [2.4, 3.92] },
-                { text: " one", timestamp: [3.92, 4.22] },
-                { text: " day", timestamp: [4.22, 5.12] },
-                { text: " this", timestamp: [5.12, 6.66] },
-                { text: " nation", timestamp: [6.66, 7.34] },
+                { text: " dream", timestamp: [1.88, 3.28] },
+                { text: " that", timestamp: [3.28, 3.92] },
+                { text: " one", timestamp: [3.92, 4.48] },
+                { text: " day", timestamp: [4.48, 6.26] },
+                { text: " this", timestamp: [6.26, 6.82] },
+                { text: " nation", timestamp: [6.82, 7.34] },
                 { text: " will", timestamp: [7.34, 7.86] },
-                { text: " rise", timestamp: [7.86, 8.34] },
-                { text: " up", timestamp: [8.34, 9.9] },
-                { text: " and", timestamp: [9.9, 10.3] },
+                { text: " rise", timestamp: [7.86, 9.26] },
+                { text: " up", timestamp: [9.26, 10.08] },
+                { text: " and", timestamp: [10.08, 10.3] },
                 { text: " live", timestamp: [10.3, 10.6] },
                 { text: " out", timestamp: [10.6, 10.86] },
                 { text: " the", timestamp: [10.86, 11.04] },
@@ -276,12 +270,27 @@ export default () => {
                 { text: " meaning", timestamp: [11.38, 11.62] },
                 { text: " of", timestamp: [11.62, 11.78] },
                 { text: " its", timestamp: [11.78, 12.12] },
-                { text: " creed.", timestamp: [12.12, 12.66] },
+                { text: " creed.", timestamp: [12.12, 12.78] },
               ],
             };
             expect(output).toBeCloseToNested(target, 1);
-            for (const chunk of output.chunks) {
-              expect(chunk.timestamp[1]).toBeLessThanOrEqual(audio.length / 16000);
+          },
+          MAX_TEST_EXECUTION_TIME,
+        );
+        it(
+          "transcribe w/ return_timestamps='word' after leading silence",
+          async () => {
+            // A second of silence before the speech moves the first word by a second, and no
+            // word starts inside the silence.
+            const options = { return_timestamps: "word" };
+            const padded = new audio.constructor(16000 + audio.length);
+            padded.set(audio, 16000);
+            const output = await pipe(audio, options);
+            const padded_output = await pipe(padded, options);
+            expect(padded_output.text).toEqual(output.text);
+            expect(padded_output.chunks[0].timestamp[0]).toBeCloseTo(output.chunks[0].timestamp[0] + 1, 1);
+            for (const chunk of padded_output.chunks) {
+              expect(chunk.timestamp[0]).toBeGreaterThanOrEqual(1);
             }
           },
           MAX_TEST_EXECUTION_TIME,
@@ -369,45 +378,45 @@ export default () => {
               { text: " everyday", timestamp: [0, 0.42] },
               { text: " style.", timestamp: [0.42, 0.84] },
               { text: " True", timestamp: [1.28, 1.56] },
-              { text: " classic", timestamp: [1.56, 1.9] },
-              { text: " delivers", timestamp: [1.9, 2.5] },
-              { text: " premium", timestamp: [2.5, 3.02] },
-              { text: " essentials", timestamp: [3.02, 3.54] },
+              { text: " classic", timestamp: [1.56, 2.02] },
+              { text: " delivers", timestamp: [2.02, 2.54] },
+              { text: " premium", timestamp: [2.54, 3.06] },
+              { text: " essentials", timestamp: [3.06, 3.54] },
               { text: " built", timestamp: [3.54, 3.84] },
               { text: " for", timestamp: [3.84, 4.08] },
-              { text: " real", timestamp: [4.08, 4.4] },
-              { text: " life.", timestamp: [4.4, 4.8] },
-              { text: " Grab", timestamp: [5.64, 5.64] },
-              { text: " yours", timestamp: [5.64, 6.04] },
+              { text: " real", timestamp: [4.08, 4.44] },
+              { text: " life.", timestamp: [4.44, 4.8] },
+              { text: " Grab", timestamp: [5.64, 5.68] },
+              { text: " yours", timestamp: [5.68, 6.04] },
               { text: " at", timestamp: [6.04, 6.36] },
               { text: " Target,", timestamp: [6.36, 6.86] },
-              { text: " Costco,", timestamp: [7.18, 7.72] },
+              { text: " Costco,", timestamp: [7.22, 7.8] },
               { text: " or", timestamp: [8.26, 8.3] },
               { text: " head", timestamp: [8.3, 8.5] },
               { text: " to", timestamp: [8.5, 8.7] },
               { text: " TrueClassic", timestamp: [8.7, 9.32] },
-              { text: ".com", timestamp: [9.32, 10.02] },
-              { text: " slash", timestamp: [10.02, 10.78] },
-              { text: " P4P.", timestamp: [10.78, 12.24] },
+              { text: ".com", timestamp: [9.32, 10.3] },
+              { text: " slash", timestamp: [10.3, 10.82] },
+              { text: " P4P.", timestamp: [10.82, 12.38] },
               { text: " Get", timestamp: [12.84, 13.06] },
-              { text: " hooked", timestamp: [13.06, 13.3] },
-              { text: " up", timestamp: [13.3, 13.52] },
-              { text: " today.", timestamp: [13.52, 13.94] },
+              { text: " hooked", timestamp: [13.06, 13.32] },
+              { text: " up", timestamp: [13.32, 13.52] },
+              { text: " today.", timestamp: [13.52, 13.96] },
               { text: " Now", timestamp: [14.18, 14.24] },
               { text: " before", timestamp: [14.24, 14.46] },
               { text: " we", timestamp: [14.46, 14.62] },
-              { text: " go,", timestamp: [14.62, 14.84] },
+              { text: " go,", timestamp: [14.62, 14.86] },
               { text: " just", timestamp: [15.04, 15.24] },
               { text: " want", timestamp: [15.24, 15.42] },
               { text: " to", timestamp: [15.42, 15.48] },
               { text: " give", timestamp: [15.48, 15.56] },
               { text: " a", timestamp: [15.56, 15.68] },
-              { text: " big", timestamp: [15.68, 15.86] },
-              { text: " shout", timestamp: [15.86, 16.1] },
-              { text: " out", timestamp: [16.1, 16.28] },
-              { text: " to", timestamp: [16.28, 16.74] },
-              { text: " the", timestamp: [16.74, 16.9] },
-              { text: " CEO", timestamp: [16.9, 17.52] },
+              { text: " big", timestamp: [15.68, 15.88] },
+              { text: " shout", timestamp: [15.88, 16.1] },
+              { text: " out", timestamp: [16.1, 16.4] },
+              { text: " to", timestamp: [16.4, 16.74] },
+              { text: " the", timestamp: [16.74, 17.04] },
+              { text: " CEO", timestamp: [17.04, 17.52] },
               { text: " and", timestamp: [17.52, 17.86] },
               { text: " founder", timestamp: [17.86, 18.3] },
               { text: " Ryan", timestamp: [18.3, 18.56] },
@@ -416,21 +425,21 @@ export default () => {
               { text: " coming", timestamp: [19.06, 19.2] },
               { text: " on", timestamp: [19.2, 19.36] },
               { text: " our", timestamp: [19.36, 19.5] },
-              { text: " show", timestamp: [19.5, 19.74] },
-              { text: " and", timestamp: [19.74, 20.4] },
+              { text: " show", timestamp: [19.5, 20.08] },
+              { text: " and", timestamp: [20.08, 20.4] },
               { text: " just", timestamp: [20.4, 20.6] },
               { text: " showing", timestamp: [20.6, 20.86] },
               { text: " some", timestamp: [20.86, 21.08] },
               { text: " love.", timestamp: [21.08, 21.28] },
-              { text: " Now", timestamp: [21.46, 21.6] },
-              { text: " let's", timestamp: [21.6, 22.36] },
+              { text: " Now", timestamp: [21.46, 21.96] },
+              { text: " let's", timestamp: [21.96, 22.36] },
               { text: " get", timestamp: [22.36, 22.46] },
-              { text: " back", timestamp: [22.46, 22.68] },
-              { text: " to", timestamp: [22.68, 23.06] },
+              { text: " back", timestamp: [22.46, 22.72] },
+              { text: " to", timestamp: [22.72, 23.06] },
               { text: " the", timestamp: [23.06, 23.2] },
-              { text: " episode.", timestamp: [23.2, 23.58] },
-              { text: " I", timestamp: [23.6, 24.42] },
-              { text: " mean,", timestamp: [24.42, 24.62] },
+              { text: " episode.", timestamp: [23.2, 23.6] },
+              { text: " I", timestamp: [24.02, 24.42] },
+              { text: " mean,", timestamp: [24.42, 24.7] },
               { text: " like", timestamp: [25.08, 25.42] },
               { text: " I", timestamp: [25.42, 25.54] },
               { text: " said,", timestamp: [25.54, 25.7] },
@@ -439,9 +448,9 @@ export default () => {
               { text: " through", timestamp: [26.34, 26.58] },
               { text: " that.", timestamp: [26.58, 26.86] },
               { text: " We're", timestamp: [27.04, 27.34] },
-              { text: " losing", timestamp: [27.34, 27.54] },
-              { text: " stars.", timestamp: [27.54, 28.06] },
-              { text: " And", timestamp: [28.96, 29.3] },
+              { text: " losing", timestamp: [27.34, 27.64] },
+              { text: " stars.", timestamp: [27.64, 28.58] },
+              { text: " And", timestamp: [28.98, 29.3] },
               { text: " then", timestamp: [29.3, 29.38] },
               { text: " we", timestamp: [29.38, 29.58] },
               { text: " kind", timestamp: [29.58, 29.84] },

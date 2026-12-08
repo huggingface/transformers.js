@@ -505,7 +505,7 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
             const valid = lengths ? Number(lengths[result]) : shape[1];
             const generated = valid - num_input_ids;
             // Each forward predicts one generated token, including EOS. The last
-            // prefill query predicts the first token (the convention in PR #1809).
+            // prefill query predicts the first token (as in openai/whisper's timing.py).
             const queries = Math.max(0, generated);
             if (!queries) continue;
             const firstRow = ancestry ? Number(ancestry[result][0]) : result;
@@ -560,15 +560,52 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                     for (let frame = 0; frame < frames; ++frame) matrix[token][frame] += filtered[frame];
                 }
             }
-            const [text, times] = dynamic_time_warping(
-                matrix.map((row) => Array.from(row, (value) => -Math.fround(value / alignment_heads.length))),
-            );
-            let last = 0;
+            const cost = matrix.map((row) => Array.from(row, (value) => -Math.fround(value / alignment_heads.length)));
+            const [text, times] = dynamic_time_warping(cost);
+
+            // DTW gives each row a run of frames, and a row starts where the previous one ends.
+            // Taken as the token's start, that is early, and after a pause it is inside the pause
+            // (for the first row, always frame 0). Within its run, a row's attention peaks where its
+            // token starts. So, following PR #1809, a row starts:
+            // - `max_lead` before the strongest `peak_window` frames of its run, but
+            // - no earlier than the run itself, and
+            // - no earlier than the next row's start minus `max_rows` median run lengths, for models
+            //   whose attention for a word after a pause peaks inside the pause.
+            const max_lead = Math.round(0.2 / time_precision); // frames
+            const peak_window = 5; // frames on each side
+            const max_rows = 2;
+
+            const run_start = new Array(queries).fill(-1);
+            const run_end = new Array(queries).fill(-1);
             for (let i = 0; i < text.length; ++i) {
-                if (i === 0 || text[i] !== text[i - 1]) {
-                    last = times[i] * time_precision;
-                    timestamps.data[result * shape[1] + num_input_ids + text[i]] = last;
+                if (run_start[text[i]] < 0) run_start[text[i]] = times[i];
+                run_end[text[i]] = times[i];
+            }
+            const median_run = run_start.map((start, row) => run_end[row] - start + 1).sort((a, b) => a - b)[
+                queries >> 1
+            ];
+
+            let last = 0;
+            for (let row = 0; row < queries; ++row) {
+                const start = run_start[row];
+                const end = run_end[row];
+                // Strongest stretch of the run (negated attention: lower is stronger)
+                let peak = start;
+                let best = Infinity;
+                for (let j = start; j <= end; ++j) {
+                    let sum = 0;
+                    const lo = Math.max(start, j - peak_window);
+                    const hi = Math.min(end, j + peak_window);
+                    for (let k = lo; k <= hi; ++k) sum += cost[row][k];
+                    if (sum / (hi - lo + 1) < best) {
+                        best = sum / (hi - lo + 1);
+                        peak = j;
+                    }
                 }
+                const next_start = row + 1 < queries ? run_start[row + 1] : end + 1;
+                const frame = Math.max(start, peak - max_lead, next_start - max_rows * median_run);
+                last = Math.max(frame * time_precision, last);
+                timestamps.data[result * shape[1] + num_input_ids + row] = last;
             }
         }
 

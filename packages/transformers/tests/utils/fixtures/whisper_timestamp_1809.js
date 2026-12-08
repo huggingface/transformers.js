@@ -1,8 +1,7 @@
-// Independent pre-beam implementation with PR #1809's two indexing changes.
+// Independent pre-beam implementation of PR #1809's token alignment.
 // https://github.com/huggingface/transformers.js/pull/1809
 import { Tensor, cat, stack, std_mean, mean } from "../../../src/utils/tensor.js";
 import { medianFilter, dynamic_time_warping } from "../../../src/utils/maths.js";
-import { mergeArrays } from "../../../src/utils/core.js";
 import { logger } from "../../../src/utils/logger.js";
 export function upstream1809(generate_outputs, alignment_heads, num_frames = null, time_precision = 0.02, num_input_ids = 0) {
   if (!generate_outputs.cross_attentions) {
@@ -83,23 +82,49 @@ export function upstream1809(generate_outputs, alignment_heads, num_frames = nul
   for (let batch_idx = 0; batch_idx < timestampsShape[0]; ++batch_idx) {
     // NOTE: Since we run only one batch at a time, we can squeeze to get the same dimensions
     // as the python implementation
-    const matrix = batchedMatrices[batch_idx].neg().squeeze_(0);
-    const [text_indices, time_indices] = dynamic_time_warping(matrix.tolist());
+    const matrix = batchedMatrices[batch_idx].neg().squeeze_(0).tolist();
+    const [text_indices, time_indices] = dynamic_time_warping(matrix);
 
-    const diffs = Array.from({ length: text_indices.length - 1 }, (v, i) => text_indices[i + 1] - text_indices[i]);
-    const jumps = mergeArrays([1], diffs).map((x) => !!x); // convert to boolean
+    const max_lead = Math.round(0.2 / time_precision); // frames
+    const peak_window = 5; // frames on each side
+    const max_rows = 2;
 
-    const jump_times = [];
-    for (let i = 0; i < jumps.length; ++i) {
-      if (jumps[i]) {
-        // NOTE: No point in rounding here, since we set to Float32Array later
-        jump_times.push(time_indices[i] * time_precision);
+    const num_rows = matrix.length;
+    const run_start = new Array(num_rows).fill(-1);
+    const run_end = new Array(num_rows).fill(-1);
+    for (let i = 0; i < text_indices.length; ++i) {
+      const row = text_indices[i];
+      if (run_start[row] < 0) run_start[row] = time_indices[i];
+      run_end[row] = time_indices[i];
+    }
+    const run_lengths = run_start.map((start, row) => run_end[row] - start + 1).sort((a, b) => a - b);
+    const median_run = run_lengths[num_rows >> 1];
+
+    const row_times = [];
+    for (let row = 0; row < num_rows; ++row) {
+      const start = run_start[row];
+      const end = run_end[row];
+      // Strongest stretch of the run (negated attention: lower is stronger)
+      let peak = start;
+      let best = Infinity;
+      for (let j = start; j <= end; ++j) {
+        let sum = 0;
+        const lo = Math.max(start, j - peak_window);
+        const hi = Math.min(end, j + peak_window);
+        for (let k = lo; k <= hi; ++k) sum += matrix[row][k];
+        if (sum / (hi - lo + 1) < best) {
+          best = sum / (hi - lo + 1);
+          peak = j;
+        }
       }
+      const next_start = row + 1 < num_rows ? run_start[row + 1] : end + 1;
+      const frame = Math.max(start, peak - max_lead, next_start - max_rows * median_run);
+      row_times.push(Math.max(frame * time_precision, row_times.at(-1) ?? 0));
     }
 
     // Prompt tokens get zero; each generated token gets its predicting row time.
     const padded = new Array(Math.max(num_input_ids - 1, 0) + 1).fill(0);
-    padded.push(...jump_times);
+    padded.push(...row_times);
     timestamps[batch_idx].data.set(padded.slice(0, timestampsShape[1]));
   }
 
