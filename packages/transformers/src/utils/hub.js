@@ -458,7 +458,11 @@ export async function readRegistryJSON(modelId, filename, options, optional = fa
             context,
             false,
         );
-        return JSON.parse(new TextDecoder().decode(/** @type {Uint8Array} */ (bytes)));
+        const manifest = JSON.parse(new TextDecoder().decode(/** @type {Uint8Array} */ (bytes)));
+        if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+            throw new SyntaxError(`Invalid ${filename} for "${modelId}": expected a JSON object.`);
+        }
+        return manifest;
     } catch (err) {
         if (optional && err instanceof ModelFileNotFoundError && (err.status === null || err.status === 404))
             return null;

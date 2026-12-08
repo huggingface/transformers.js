@@ -220,7 +220,12 @@ describe("required offline tokenizers", () => {
     }
   });
 
-  it.each(["model", "pipeline"])("clears a corrupt processor manifest from the offline %s cache", async (scope) => {
+  it.each([
+    ["model", "{"],
+    ["pipeline", "{"],
+    ["model", "null"],
+    ["pipeline", "null"],
+  ])("clears the offline %s cache when the processor manifest contains %j", async (scope, manifest) => {
     const model = `offline/corrupt-vit-${scope}`;
     const options = { local_files_only: true, dtype: "fp32" };
     const entries = new Map();
@@ -231,7 +236,7 @@ describe("required offline tokenizers", () => {
       const context = new AssetLoadingContext(options);
       for (const [file, value] of [
         ["config.json", '{"model_type":"vit"}'],
-        ["preprocessor_config.json", "{"],
+        ["preprocessor_config.json", manifest],
         ["onnx/model.onnx", "graph"],
       ]) {
         entries.set(context.resolve(model, file, cache).proposedCacheKey, value);
@@ -241,6 +246,20 @@ describe("required offline tokenizers", () => {
       const result = scope === "model" ? await ModelRegistry.clear_cache(model, options) : await ModelRegistry.clear_pipeline_cache("image-classification", model, options);
       expect(result.filesDeleted).toBe(3);
       expect(entries.size).toBe(0);
+      expect(cache.put).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(env, saved);
+    }
+  });
+
+  it("rejects a null model config after one read-only fetch", async () => {
+    const fetch = jest.fn(async () => new Response("null"));
+    const cache = { match: async () => undefined, put: jest.fn() };
+    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
+    Object.assign(env, { useCustomCache: true, customCache: cache });
+    try {
+      await expect(ModelRegistry.get_model_files("test/null-config", { env: { allowLocalModels: false, allowRemoteModels: true, fetch } })).rejects.toThrow(/config\.json.*expected a JSON object/);
+      expect(fetch).toHaveBeenCalledTimes(1);
       expect(cache.put).not.toHaveBeenCalled();
     } finally {
       Object.assign(env, saved);
