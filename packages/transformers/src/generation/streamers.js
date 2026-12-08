@@ -129,6 +129,9 @@ function lastPrintableSpace(text, streamer) {
 
     // Adjacent spaces and apostrophes may disappear in chained cleanup.
     for (let i = text.lastIndexOf(' '); i >= 0; i = text.lastIndexOf(' ', i - 1)) {
+        // A spaced apostrophe can consume one preceding space, then a contraction
+        // can consume one more. Earlier spaces in the run are safe to deliver.
+        if (text.startsWith('   ', i)) return i;
         if (text[i + 1] === "'") {
             // A bare quote can still form a contraction. Once another character
             // arrives, only 'v and 'r can still grow into 've and 're.

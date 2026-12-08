@@ -526,6 +526,21 @@ describe("Streamers", () => {
   });
 
   describe("incremental decoding", () => {
+    it("streams padding while retaining the two spaces a contraction can remove", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const options = { clean_up_tokenization_spaces: true };
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => chunks.push(chunk) });
+      const padding = [1827n, ...Array(16).fill(35n)]; // "say" followed by spaces
+      const tail = [42n, 35n, 118n]; // "' s"
+      streamer.put([[0n]]);
+      for (const id of padding) streamer.put([[id]]);
+      expect(chunks.join("")).toBe("say" + " ".repeat(14));
+      for (const id of tail) streamer.put([[id]]);
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode([...padding, ...tail], options));
+    });
+
     it.each([
       ["il n'est", [980n, 302n, 29915n, 342n], ["", "", "", "il "]],
       ["they n't", [896n, 302n, 29915n, 29873n], ["", "", "", ""]],
