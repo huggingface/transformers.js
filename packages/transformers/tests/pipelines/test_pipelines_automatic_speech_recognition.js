@@ -29,33 +29,32 @@ export default () => {
         expect(processor.constructor.join_chunks(["one", "two"], null)).toBe("one two");
       });
 
-      it.each([2560, 2721])("trims padding and grows the self-cache from the full prompt (%i samples)", async (samples) => {
+      it.each([2560, 2721])("trims padding and projects the cross-cache once (%i samples)", async (samples) => {
         const inputs = await pipe.processor(new Float32Array(samples));
         const frames = Math.floor(samples / 160);
+        const states = Math.ceil(frames / 8);
         expect(inputs.input_features.type).toBe("float32");
-        expect(Number(inputs.attention_mask.sum().item())).toBe(frames);
-        const encoded = await pipe.model.encode(inputs, true);
+        expect(inputs.input_features.dims).toEqual([1, frames, 128]);
+        const encoded = await pipe.model.encode(inputs);
+        expect(encoded.last_hidden_state.dims).toEqual([1, states, 4]);
+        expect(encoded.word_boundary_logits.dims).toEqual([1, frames, 2]);
+        const direct = await pipe.model(inputs);
+        expect(direct["present.0.decoder.key"].dims[2]).toBe(6);
+        expect(direct["present.0.encoder.key"].dims[2]).toBe(states);
+        const forward = jest.spyOn(pipe.model, "forward");
         try {
-          expect(encoded["cross_attn.0.key"].dims).toEqual([1, 2, Math.ceil(frames / 8), 2]);
-          expect(encoded.word_boundary_logits.dims).toEqual([1, frames, 2]);
-          const direct = await pipe.model(inputs);
-          expect(direct["present.0.key"].dims[2]).toBe(6);
-          const forward = jest.spyOn(pipe.model, "forward");
-          try {
-            const output = await pipe.model.generate({ decoder_input_ids: inputs.decoder_input_ids, encoder_outputs: encoded });
-            expect(output.tolist()[0].slice(6)).toEqual([1n, 1n, 3n]);
-            const steps = await Promise.all(forward.mock.results.map(({ value }) => value));
-            expect(steps.map((step) => step["present.0.key"].dims[2])).toEqual([6, 7, 8]);
-          } finally {
-            forward.mockRestore();
-          }
+          const output = await pipe.model.generate({ ...inputs, encoder_outputs: encoded.last_hidden_state });
+          expect(output.tolist()[0].slice(6)).toEqual([1n, 1n, 3n]);
+          const steps = await Promise.all(forward.mock.results.map(({ value }) => value));
+          expect(steps.map((step) => step["present.0.decoder.key"].dims[2])).toEqual([6, 7, 8]);
+          expect(steps.map((step) => step["present.0.encoder.key"].dims[2])).toEqual([states, states, states]);
         } finally {
-          Object.values(encoded).forEach((tensor) => tensor.dispose());
+          forward.mockRestore();
         }
       });
 
       it("runs one encoder per nonempty chunk and keeps concurrent requests independent", async () => {
-        const encode = jest.spyOn(pipe.model, "encode");
+        const encode = jest.spyOn(pipe.model.sessions.model, "run");
         const config = pipe.processor.feature_extractor.config;
         const previous = config.max_audio_clip_s;
         config.max_audio_clip_s = 0.25;
@@ -90,10 +89,10 @@ export default () => {
       });
 
       it("aligns folded labels across a chunk boundary and drops punctuation-only blanks", async () => {
-        // High scores spell [blank, strasse] [strasse, blank, word]. The
+        // High log probabilities spell [blank, strasse] [strasse, blank, word]. The
         // first chunk's last CTC frame is only two spectrogram frames long.
         const row = (ids, frames) => ({
-          word_timestamp_logits: new Tensor("float32", Float32Array.from(ids.flatMap((id) => [0, 1, 2, 3].map((i) => (i === id ? 10 : 0)))), [1, ids.length, 4]),
+          word_timestamp_logits: new Tensor("float32", Float32Array.from(ids.flatMap((id) => [0, 1, 2, 3].map((i) => (i === id ? 10 : 0) - Math.log(Math.exp(10) + 3)))), [1, ids.length, 4]),
           word_boundary_logits: new Tensor("float32", new Float32Array(frames * 2), [1, frames, 2]),
         });
         const rows = [row([2, 3], 10), row([3, 2, 1], 24)];

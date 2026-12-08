@@ -288,10 +288,9 @@ function getNormalizedConfig(config) {
         case 'cohere_asr_v2': {
             const decoder = /** @type {any} */ (config).decoder_config;
             init_normalized_config = {
-                num_decoder_heads: decoder.num_key_value_heads,
                 num_decoder_layers: decoder.num_hidden_layers,
-                decoder_hidden_size: decoder.hidden_size,
-                decoder_dim_kv: decoder.head_dim,
+                num_decoder_heads: decoder.num_key_value_heads,
+                num_encoder_heads: decoder.num_attention_heads,
             };
             break;
         }
@@ -362,15 +361,6 @@ export function getCacheNames(config, options) {
     const cache_prefix = pkv_prefix === 'present' ? 'present' : 'past';
     /** @type {Set<string>} */
     const names = new Set();
-
-    if (config.model_type === 'cohere_asr_v2') {
-        const prefix = options?.session_name === 'model' ? 'cross_attn' : pkv_prefix;
-        for (let i = 0; i < config.normalized_config.num_decoder_layers; ++i) {
-            names.add(`${prefix}.${i}.key`);
-            names.add(`${prefix}.${i}.value`);
-        }
-        return names;
-    }
 
     if (['lfm2', 'lfm2_moe', 'lfm3'].includes(config.model_type)) {
         const { layer_types } = /** @type {any} */ (config);

@@ -11,5 +11,6 @@
   "max_audio_clip_s": 35,
   "overlap_chunk_second": 5,
   "padding_side": "right",
-  "return_attention_mask": true
+  "return_attention_mask": true,
+  "processor_class": "CohereAsrV2Processor"
 }

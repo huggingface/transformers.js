@@ -27,9 +27,29 @@
   ],
   "post_processor": null,
   "normalizer": {
-    "type": "Replace",
-    "pattern": { "String": "..." },
-    "content": "▁"
+    "type": "Sequence",
+    "normalizers": [
+      {
+        "type": "NFKC"
+      },
+      {
+        "type": "Lowercase"
+      },
+      {
+        "type": "Replace",
+        "pattern": {
+          "String": "\u00df"
+        },
+        "content": "ss"
+      },
+      {
+        "type": "Replace",
+        "pattern": {
+          "String": "..."
+        },
+        "content": "\u2581"
+      }
+    ]
   },
   "pre_tokenizer": null
 }

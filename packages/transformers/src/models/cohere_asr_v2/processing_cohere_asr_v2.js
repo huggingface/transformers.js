@@ -13,13 +13,6 @@ function usesNoSpaces(text, language) {
     return 2 * cjk.length > letters.length;
 }
 
-// Unicode case folding (Python's `str.casefold`) for every character of the
-// alignment vocabulary: the round trip expands "ß" to "ss", and "ς" is the
-// only lowercase form that survives it.
-function caseFold(text) {
-    return text.toLowerCase().toUpperCase().toLowerCase().replaceAll('ς', 'σ');
-}
-
 export class CohereAsrV2Processor extends CohereAsrProcessor {
     /** @private @type {() => Promise<PreTrainedTokenizer>} */
     loadAlignmentTokenizer;
@@ -65,9 +58,11 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
     }
 
     async _call(audio, { language = null, transcript_mode = null } = {}) {
+        const { input_features, attention_mask } = await this.feature_extractor(audio);
         const prompt = this.get_decoder_prompt_ids(language, transcript_mode);
         return {
-            ...(await this.feature_extractor(audio)),
+            // The encoder takes one unpadded clip.
+            input_features: input_features.slice(null, [0, Number(attention_mask.sum().item())], null),
             decoder_input_ids: new Tensor('int64', BigInt64Array.from(prompt, BigInt), [1, prompt.length]),
         };
     }
@@ -80,7 +75,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
             .join(separator);
     }
 
-    /** Time a transcript using the raw timing heads from one or more encoder calls. */
+    /** Time a transcript using the timing outputs of one or more encoder calls. */
     async align_word_timestamps(text, rows, language = null, refineBoundaries = true) {
         this.alignmentTokenizer ??= this.loadAlignmentTokenizer().catch((error) => {
             this.alignmentTokenizer = null;
@@ -97,9 +92,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
             .map((piece) => backend.decoder.decode([piece]))
             .map((text) => ({
                 text,
-                labels: tokenizer
-                    .encode(caseFold(text.normalize('NFKC')), { add_special_tokens: false })
-                    .filter((id) => id !== blank),
+                labels: tokenizer.encode(text, { add_special_tokens: false }).filter((id) => id !== blank),
             }));
         const { hop_length, sampling_rate } = this.feature_extractor.config;
         return timeWords(words, rows, blank, this.config, hop_length / sampling_rate, refineBoundaries);
@@ -114,22 +107,15 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
      * @returns {Promise<import('./alignment.js').WordAlignment>} Word times in seconds and any alignment errors.
      */
     async align(model, audio, text, { language = null, refine_boundaries = true } = {}) {
+        const extractor =
+            /** @type {import('../cohere_asr/feature_extraction_cohere_asr.js').CohereAsrFeatureExtractor} */ (
+                this.feature_extractor
+            );
         const rows = [];
-        try {
-            const extractor =
-                /** @type {import('../cohere_asr/feature_extraction_cohere_asr.js').CohereAsrFeatureExtractor} */ (
-                    this.feature_extractor
-                );
-            for (const chunk of extractor.split_audio(audio)) {
-                if (chunk.length < this.feature_extractor.config.hop_length) continue;
-                const inputs = await this.feature_extractor(chunk);
-                const { word_timestamp_logits, word_boundary_logits, ...cross } = await model.encode(inputs, true);
-                rows.push({ word_timestamp_logits, word_boundary_logits });
-                for (const tensor of Object.values(cross)) tensor.dispose();
-            }
-            return await this.align_word_timestamps(text, rows, language, refine_boundaries);
-        } finally {
-            for (const row of rows) for (const tensor of Object.values(row)) tensor.dispose();
+        for (const chunk of extractor.split_audio(audio)) {
+            if (chunk.length < extractor.config.hop_length) continue;
+            rows.push(await model.encode(await this(chunk)));
         }
+        return await this.align_word_timestamps(text, rows, language, refine_boundaries);
     }
 }

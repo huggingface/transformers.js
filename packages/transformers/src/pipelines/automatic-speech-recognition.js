@@ -370,37 +370,32 @@ export class AutomaticSpeechRecognitionPipeline
             let offset = 0;
             for (const chunk of audioChunks) {
                 if (v2 && chunk.length < feature_extractor.config.hop_length) continue;
-                const inputs = v2 ? await feature_extractor(chunk) : await this.processor(chunk);
+                const inputs = await this.processor(chunk);
 
                 // @ts-expect-error Only Cohere Transcribe 2 exposes the timing heads.
-                const encoded = timeWords ? await this.model.encode(inputs, true) : null;
-                try {
-                    const outputs = await this.model.generate({
-                        ...inputs,
-                        decoder_input_ids,
-                        ...(v2 ? generation : kwargs),
-                        ...(encoded && { encoder_outputs: encoded }),
-                        return_dict_in_generate: false,
-                    });
-                    const text = this.tokenizer
-                        .decode(/** @type {Tensor} */ (outputs)[0].tolist(), { skip_special_tokens: true })
-                        .trim();
-                    chunk_texts.push(text);
-                    if (encoded) {
-                        // @ts-expect-error Only Cohere Transcribe 2 exposes word alignment.
-                        const timed = await this.processor.align_word_timestamps(text, [encoded], language);
-                        const base = chunks.length + unaligned.length;
-                        for (const word of timed.chunks) {
-                            chunks.push({ text: word.text, timestamp: word.timestamp.map((s) => s + offset) });
-                        }
-                        for (const word of timed.unaligned ?? []) unaligned.push({ ...word, index: base + word.index });
-                        if (timed.error) errors.push(timed.error);
-                        offset +=
-                            (encoded.word_boundary_logits.dims[1] * feature_extractor.config.hop_length) /
-                            sampling_rate;
+                const encoded = timeWords ? await this.model.encode(inputs) : null;
+                const outputs = await this.model.generate({
+                    ...inputs,
+                    decoder_input_ids,
+                    ...(v2 ? generation : kwargs),
+                    ...(encoded && { encoder_outputs: encoded.last_hidden_state }),
+                });
+
+                const text = this.tokenizer
+                    .decode(/** @type {Tensor} */ (outputs)[0].tolist(), { skip_special_tokens: true })
+                    .trim();
+                chunk_texts.push(text);
+                if (encoded) {
+                    // @ts-expect-error Only Cohere Transcribe 2 exposes word alignment.
+                    const timed = await this.processor.align_word_timestamps(text, [encoded], language);
+                    const base = chunks.length + unaligned.length;
+                    for (const word of timed.chunks) {
+                        chunks.push({ text: word.text, timestamp: word.timestamp.map((s) => s + offset) });
                     }
-                } finally {
-                    if (encoded) for (const tensor of Object.values(encoded)) tensor.dispose();
+                    for (const word of timed.unaligned ?? []) unaligned.push({ ...word, index: base + word.index });
+                    if (timed.error) errors.push(timed.error);
+                    offset +=
+                        (encoded.word_boundary_logits.dims[1] * feature_extractor.config.hop_length) / sampling_rate;
                 }
             }
 

@@ -1,18 +1,8 @@
-// Keep just the classes used by this transcript. Normalization matters when a
-// multi-chunk window is extended with free frames (all log probabilities zero).
-function compactFrames(logits, classes) {
-    const [, count, vocab] = logits.dims;
-    const data = logits.to('float32').data;
-    const frames = [];
-    for (let t = 0; t < count; ++t) {
-        const row = data.subarray(t * vocab, (t + 1) * vocab);
-        const max = row.reduce((a, b) => Math.max(a, b), -Infinity);
-        let sum = 0;
-        for (const x of row) sum += Math.exp(x - max);
-        const normalizer = max + Math.log(sum);
-        frames.push(Float32Array.from(classes, (id) => row[id] - normalizer));
-    }
-    return frames;
+// Keep just the classes used by this transcript.
+function compactFrames(logProbs, classes) {
+    const [, count, vocab] = logProbs.dims;
+    const data = logProbs.to('float32').data;
+    return Array.from({ length: count }, (_, t) => Float32Array.from(classes, (id) => data[t * vocab + id]));
 }
 
 function minFrames(labels) {
