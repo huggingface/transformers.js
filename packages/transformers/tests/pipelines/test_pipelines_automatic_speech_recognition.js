@@ -50,31 +50,33 @@ export default () => {
           return new Response(data, { headers: { "content-length": String(data.length) } });
         };
         const options = { dtype: "fp32", cache_dir, env: { fetch, allowLocalModels: false } };
+        const listeners = [[], []];
+        const pipes = [];
         try {
           await Promise.all(
-            [0, 1].map(async (index) => {
-              const events = [];
-              const asr = await pipeline(PIPELINE_ID, "test/concurrent-cohere", { ...options, progress_callback: (e) => events.push(e) });
-              try {
-                expect(events.filter((e) => e.file === "config.json" && e.status === "done")).toHaveLength(1);
-                expect(events.filter((e) => e.status === "progress_total").at(-1).progress).toBe(100);
-                if (index !== 0) return;
-                events.length = 0;
-                const result = await asr(new Float32Array(4000), { return_timestamps: "word" });
-                expect(result.chunks).toHaveLength(2);
-                expect(
-                  events
-                    .filter((e) => e.status === "done")
-                    .map((e) => e.file)
-                    .sort(),
-                ).toEqual(["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"]);
-                expect(events.some((e) => e.status === "progress_total")).toBe(false);
-              } finally {
-                await asr.dispose();
-              }
+            listeners.map(async (events, i) => {
+              pipes[i] = await pipeline(PIPELINE_ID, "test/concurrent-cohere", { ...options, progress_callback: (e) => events.push(e) });
+            }),
+          );
+          await Promise.all(
+            pipes.map(async (asr, i) => {
+              const events = listeners[i];
+              expect(events.filter((e) => e.file === "config.json" && e.status === "done")).toHaveLength(1);
+              expect(events.filter((e) => e.status === "progress_total").at(-1).progress).toBe(100);
+              events.length = 0;
+              const result = await asr(new Float32Array(4000), { return_timestamps: "word" });
+              expect(result.chunks).toHaveLength(2);
+              expect(
+                events
+                  .filter((e) => e.status === "done")
+                  .map((e) => e.file)
+                  .sort(),
+              ).toEqual(["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"]);
+              expect(events.some((e) => e.status === "progress_total")).toBe(false);
             }),
           );
         } finally {
+          await Promise.all(pipes.map((pipe) => pipe.dispose()));
           await rm(cache_dir, { recursive: true, force: true });
         }
       });

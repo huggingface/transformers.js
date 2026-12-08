@@ -426,6 +426,8 @@ async function loadResourceFile(
 
 /** @type {Map<string, Promise<string|Uint8Array|null>>} Pending file loads keyed by resource identity. */
 const INFLIGHT_LOADS = new Map();
+// Plain file-progress listeners must not join a request that dispatches only to another listener.
+const LISTENER_LOADS = new WeakMap();
 
 /** Read a JSON manifest for registry discovery without writing cache entries or dispatching download events.
  * @internal
@@ -485,11 +487,21 @@ export async function getModelFile(path_or_repo_id, filename, fatal = true, opti
     // Deduplicate loads of the same file. When an aggregate progress callback
     // is active, scope dedup to its `loads` map so concurrent and sequential
     // sibling calls within one pipeline() share a single download (and a
-    // single `initiate` event). Otherwise fall back to the global in-flight
-    // map for concurrent dedup, with entries cleared on settle.
+    // single `initiate` event). Other callers share only in-flight loads
+    // with the same listener (or no listener), clearing entries on settle.
     const key = context.key(path_or_repo_id, filename, fatal, return_path);
     const { progress_callback } = options;
-    const loads = progress_callback instanceof DefaultProgressCallback ? progress_callback.loads : INFLIGHT_LOADS;
+    const aggregate = progress_callback instanceof DefaultProgressCallback;
+    let loads = INFLIGHT_LOADS;
+    if (aggregate) {
+        loads = progress_callback.loads;
+    } else if (progress_callback) {
+        loads = LISTENER_LOADS.get(progress_callback);
+        if (!loads) {
+            loads = new Map();
+            LISTENER_LOADS.set(progress_callback, loads);
+        }
+    }
     let pending = loads.get(key);
     if (!pending) {
         dispatchCallback(progress_callback, {
@@ -500,8 +512,8 @@ export async function getModelFile(path_or_repo_id, filename, fatal = true, opti
         pending = context
             .getCache()
             .then((cache) => loadResourceFile(path_or_repo_id, filename, fatal, options, return_path, cache, context));
-        if (loads === INFLIGHT_LOADS) {
-            pending = pending.finally(() => INFLIGHT_LOADS.delete(key));
+        if (!aggregate) {
+            pending = pending.finally(() => loads.delete(key));
         }
         loads.set(key, pending);
     }

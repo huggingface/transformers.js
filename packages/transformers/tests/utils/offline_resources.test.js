@@ -216,6 +216,30 @@ describe("required offline tokenizers", () => {
     }
   });
 
+  it("attaches the image processor after an offline cache repair", async () => {
+    const model = "offline/repaired-vit";
+    const options = { local_files_only: true, dtype: "fp32" };
+    const entries = new Map();
+    const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: async () => {} };
+    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
+    Object.assign(env, { useCustomCache: true, customCache: cache });
+    let pipe;
+    try {
+      const context = new AssetLoadingContext(options);
+      const key = (file) => context.resolve(model, file, cache).proposedCacheKey;
+      entries.set(key("config.json"), JSON.stringify({ model_type: "vit" }));
+      entries.set(key("onnx/model.onnx"), await readFile(new URL("../fixtures/cohere_asr_v2/onnx/encoder_model.onnx", import.meta.url)));
+      const file = "preprocessor_config.json";
+      expect((await ModelRegistry.get_file_metadata(model, file, options)).exists).toBe(false);
+      entries.set(key(file), JSON.stringify({ image_processor_type: "ViTImageProcessor" }));
+      pipe = await pipeline("image-classification", model, options);
+      expect(pipe.processor.image_processor.constructor.name).toBe("ViTImageProcessor");
+    } finally {
+      await pipe?.dispose();
+      Object.assign(env, saved);
+    }
+  });
+
   it("rejects a tokenizer-less text pipeline before loading its model", async () => {
     const modelLoad = jest.spyOn(SUPPORTED_TASKS["text-generation"].model, "from_pretrained").mockResolvedValue({});
     try {
@@ -281,7 +305,6 @@ describe("required offline tokenizers", () => {
       expect(visionFiles).toContain("onnx/model.onnx");
       expect(visionFiles).not.toContain("tokenizer.json");
       const fixture = localTokenizer(argumentsTemplate);
-      // Use a distinct identity: metadata memoization intentionally retains an earlier absence.
       const present = join(directory, "present");
       await mkdir(present);
       await writeFile(join(present, "tokenizer.json"), JSON.stringify(fixture._tokenizerJSON));

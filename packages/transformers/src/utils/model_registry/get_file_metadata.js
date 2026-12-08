@@ -20,9 +20,9 @@ import { memoizePromise } from '../memoize_promise.js';
  * 4. This mismatch causes progress bar inconsistencies when tracking multiple files
  * 5. Range requests typically aren't compressed, and content-range header shows true uncompressed size
  *
- * @param {URL|string} urlOrPath The URL/path of the file.
+ * @param {string} urlOrPath The URL/path of the file.
  * @param {AssetLoadingContext} context Captured resource-loading settings.
- * @returns {Promise<Response|null>} A promise that resolves to a Response object or null if not supported.
+ * @returns {Promise<{status: number, headers: Headers}|null>} Remote status and headers, or null if not supported.
  * @private
  */
 async function fetch_file_head(urlOrPath, context) {
@@ -31,9 +31,17 @@ async function fetch_file_head(urlOrPath, context) {
         return null;
     }
 
-    return /** @type {Response} */ (
-        await context.read(urlOrPath, { method: 'GET', headers: { Range: 'bytes=0-0' }, cache: 'no-store' })
-    );
+    return memoizePromise(context.key(urlOrPath, 'metadata'), async () => {
+        const response = /** @type {Response} */ (
+            await context.read(urlOrPath, { method: 'GET', headers: { Range: 'bytes=0-0' }, cache: 'no-store' })
+        );
+        // Only the headers are needed, even if the server ignored the range.
+        await response.body?.cancel().catch(() => {});
+        if (!response.ok && response.status !== 404 && response.status !== 416) {
+            handleError(response.status, urlOrPath, true);
+        }
+        return { status: response.status, headers: response.headers };
+    });
 }
 
 /**
@@ -59,13 +67,7 @@ export function get_file_metadata(path_or_repo_id, filename, options = {}) {
  * @param {string} path_or_repo_id @param {string} filename @param {AssetLoadingContext} context
  * @private
  */
-export function get_file_metadata_with_context(path_or_repo_id, filename, context) {
-    const key = context.key(path_or_repo_id, 'metadata', filename);
-    return memoizePromise(key, () => _get_file_metadata(path_or_repo_id, filename, context));
-}
-
-/** @param {string} path_or_repo_id @param {string} filename @param {AssetLoadingContext} context @private */
-async function _get_file_metadata(path_or_repo_id, filename, context) {
+export async function get_file_metadata_with_context(path_or_repo_id, filename, context) {
     /** @type {import('../cache.js').CacheInterface | null} */
     const cache = await context.getCache();
     const resource = context.resolve(path_or_repo_id, filename, cache);
@@ -139,13 +141,6 @@ async function _get_file_metadata(path_or_repo_id, filename, context) {
                         size = parseInt(match[1], 10);
                     }
                 }
-            } else if (rangeResponse.status === 200) {
-                // Server ignored the Range request and is sending the full file, so cancel the body.
-                try {
-                    await rangeResponse.body?.cancel();
-                } catch (cancelError) {
-                    // Body may already be consumed, or not cancellable.
-                }
             }
 
             // Fall back to content-length when there is no content-range.
@@ -164,12 +159,6 @@ async function _get_file_metadata(path_or_repo_id, filename, context) {
 
         const stale = await context.match(cache, resource.obsoleteCacheKeys);
         if (stale) return { exists: true, fromCache: true };
-
-        // 404 means the file does not exist, and 416 is what a zero-length file returns for `bytes=0-0`.
-        // Any other failure status (401/403, 429, 5xx, ...) is an error, not "missing".
-        if (rangeResponse && rangeResponse.status !== 404 && rangeResponse.status !== 416) {
-            handleError(rangeResponse.status, remoteURL, true);
-        }
     }
 
     // Old configs are also loadable for local paths that cannot be refreshed from the Hub.
