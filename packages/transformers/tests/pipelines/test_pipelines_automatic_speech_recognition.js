@@ -237,9 +237,6 @@ export default () => {
               ],
             };
             expect(output).toBeCloseToNested(target, 1);
-            for (const chunk of output.chunks) {
-              expect(chunk.timestamp[1]).toBeLessThanOrEqual(audio.length / 16000);
-            }
           },
           MAX_TEST_EXECUTION_TIME,
         );
@@ -274,6 +271,9 @@ export default () => {
               ],
             };
             expect(output).toBeCloseToNested(target, 1);
+            for (const chunk of output.chunks) {
+              expect(chunk.timestamp[1]).toBeLessThanOrEqual(audio.length / 16000);
+            }
           },
           MAX_TEST_EXECUTION_TIME,
         );
