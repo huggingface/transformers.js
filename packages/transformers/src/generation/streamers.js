@@ -20,7 +20,15 @@
  * @module generation/streamers
  */
 
-import { mergeArrays } from '../utils/core.js';
+import {
+    ByteFallbackDecoder,
+    ByteLevelDecoder,
+    FuseDecoder,
+    ReplaceDecoder,
+    SequenceDecoder,
+    StripDecoder,
+} from '@huggingface/tokenizers';
+import { PreTrainedTokenizer } from '../tokenization_utils.js';
 import { apis } from '../env.js';
 
 /**
@@ -47,6 +55,51 @@ const is_chinese_char = (cp) =>
     (cp >= 0x2b820 && cp <= 0x2ceaf) ||
     (cp >= 0xf900 && cp <= 0xfaff) ||
     (cp >= 0x2f800 && cp <= 0x2fa1f);
+
+// These decoders can restart at an ordinary word-start token. ByteLevel keeps
+// its space on restart; the SentencePiece sequence strips the first space.
+function wordStartMarker(tokenizer, options) {
+    const decoder = tokenizer._tokenizer?.decoder;
+    if (
+        !decoder ||
+        decoder.end_of_word_suffix ||
+        tokenizer.decode !== PreTrainedTokenizer.prototype.decode ||
+        tokenizer.decode_single !== PreTrainedTokenizer.prototype.decode_single ||
+        (options.clean_up_tokenization_spaces ?? tokenizer._tokenizerConfig?.clean_up_tokenization_spaces) !== false
+    ) {
+        return null;
+    }
+    if (decoder instanceof ByteLevelDecoder) return 'Ġ';
+    if (!(decoder instanceof SequenceDecoder) || decoder.decoders.length !== 4) return null;
+    const [replace, bytes, fuse, strip] = decoder.decoders;
+    return replace instanceof ReplaceDecoder &&
+        replace.pattern?.source === '▁' &&
+        replace.config.content === ' ' &&
+        bytes instanceof ByteFallbackDecoder &&
+        fuse instanceof FuseDecoder &&
+        strip instanceof StripDecoder &&
+        strip.content === ' ' &&
+        strip.start === 1 &&
+        strip.stop === 0
+        ? '▁'
+        : null;
+}
+
+const wordStartMarkers = new WeakMap();
+
+function lastPrintableSpace(text, streamer) {
+    let index = text.lastIndexOf(' ');
+    const clean_up =
+        streamer.decode_kwargs.clean_up_tokenization_spaces ??
+        streamer.tokenizer.config?.clean_up_tokenization_spaces ??
+        true;
+    if (clean_up) {
+        while (index >= 0 && CLEAN_UP_PATTERN_STARTS.has(text.slice(index + 1))) {
+            index = index > 0 ? text.lastIndexOf(' ', index - 1) : -1;
+        }
+    }
+    return index;
+}
 
 /**
  * Abstract base class for output streamers.
@@ -101,6 +154,7 @@ export class TextStreamer extends BaseStreamer {
         this.callback_function = callback_function ?? stdout_write;
         this.token_callback_function = token_callback_function;
         this.decode_kwargs = { skip_special_tokens, ...decode_kwargs, ...kwargs };
+        wordStartMarkers.set(this, wordStartMarker(tokenizer, this.decode_kwargs));
 
         // variables used in the streaming process
         this.token_cache = [];
@@ -109,28 +163,6 @@ export class TextStreamer extends BaseStreamer {
 
         // Track special token IDs for special handling during streaming.
         this.special_ids = new Set(this.tokenizer.all_special_ids.map(BigInt));
-    }
-
-    /**
-     * Finds the last space that can be printed. With `clean_up_tokenization_spaces`, a space
-     * followed by the start of a clean-up pattern is not printed yet, because the next tokens
-     * may complete the pattern and remove that space from the decoded text.
-     * @param {string} text The decoded text of the token cache.
-     * @returns {number} The index of the space, or -1 if there is none.
-     * @private
-     */
-    _last_printable_space(text) {
-        let index = text.lastIndexOf(' ');
-        const clean_up =
-            this.decode_kwargs.clean_up_tokenization_spaces ??
-            this.tokenizer.config?.clean_up_tokenization_spaces ??
-            true;
-        if (clean_up) {
-            while (index >= 0 && CLEAN_UP_PATTERN_STARTS.has(text.slice(index + 1))) {
-                index = index > 0 ? text.lastIndexOf(' ', index - 1) : -1;
-            }
-        }
-        return index;
     }
 
     /**
@@ -169,8 +201,9 @@ export class TextStreamer extends BaseStreamer {
             return;
         }
 
-        // Add the new token to the cache and decodes the entire thing.
-        this.token_cache = mergeArrays(this.token_cache, tokens);
+        for (const token of tokens) {
+            this.token_cache.push(token);
+        }
         const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
 
         let printable_text;
@@ -186,8 +219,23 @@ export class TextStreamer extends BaseStreamer {
         } else {
             // Otherwise, prints until the last space char (simple heuristic to avoid printing incomplete words,
             // which may change with the subsequent token -- there are probably smarter ways to do this!)
-            printable_text = text.slice(this.print_len, this._last_printable_space(text) + 1);
+            printable_text = text.slice(this.print_len, lastPrintableSpace(text, this) + 1);
             this.print_len += printable_text.length;
+
+            // A singleton that advanced the word boundary wasn't filtered. An
+            // ASCII word with its own leading space terminates any preceding
+            // byte run, so later bytes cannot change the already emitted prefix.
+            // Keep the word's ID: even a long row of invisible tokens must not
+            // reset decoder context. Otherwise continue decoding the cache.
+            const marker = wordStartMarkers.get(this);
+            if (marker && printable_text && tokens.length === 1 && this.token_cache.length > 1) {
+                const piece = this.tokenizer._tokenizer.id_to_token(Number(tokens[0]));
+                const word = piece?.slice(1);
+                if (piece?.startsWith(marker) && /^[A-Za-z]+$/.test(word) && text.endsWith(' ' + word)) {
+                    this.token_cache = [tokens[0]];
+                    this.print_len = marker === 'Ġ' ? 1 : 0;
+                }
+            }
         }
 
         this.on_finalized_text(printable_text, false);

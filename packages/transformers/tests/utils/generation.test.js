@@ -524,6 +524,101 @@ describe("Streamers", () => {
       expect(chunks).toEqual(TARGET);
     });
   });
+
+  describe("incremental decoding", () => {
+    it("retains the BERT word boundary across filtered tokens in one row", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/bert-base-uncased");
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, {
+        skip_prompt: true,
+        skip_special_tokens: true,
+        callback_function: (text) => chunks.push(text),
+      });
+      streamer.put([[101n]]);
+      streamer.put([[7592n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n]]);
+      const afterPads = chunks.splice(0);
+      streamer.put([[2088n]]);
+      const afterWorld = chunks.splice(0);
+      streamer.end();
+      expect([afterPads, afterWorld, chunks]).toEqual([[], ["hello "], ["world"]]);
+    });
+
+    it("preserves callback timing across a restart, split bytes, flushes, and reuse", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, {
+        callback_function: (text) => chunks.push(text),
+        decode_kwargs: { clean_up_tokenization_spaces: false },
+      });
+      const encode = (text) => tokenizer.encode(text, { add_special_tokens: false }).map(BigInt);
+      const bytes = encode("😀");
+      const special = BigInt(tokenizer.eos_token_id);
+      const calls = [
+        [encode("prompt"), ["prompt"]],
+        [encode("hello"), []],
+        [encode(" world"), ["hello "]],
+        [Array(32).fill(special), []],
+        [bytes.slice(0, -1), []],
+        [bytes.slice(-1), []],
+        [encode(" �"), ["world😀 "]],
+        [encode("中"), ["�中"]],
+        [encode("\n"), ["\n"]],
+        [encode("again"), []],
+        [null, ["again"]],
+        [encode("new prompt"), ["new prompt"]],
+        [null, []],
+      ];
+      for (const [row, expected] of calls) {
+        if (row === null) streamer.end();
+        else streamer.put([row]);
+        expect(chunks.splice(0)).toEqual(expected);
+      }
+    });
+
+    const stream = (tokenizer, text, options = {}) => {
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { callback_function: (x) => chunks.push(x), ...options });
+      streamer.put([[0n]]); // Prompt
+      for (const id of tokenizer.encode(text, { add_special_tokens: false })) {
+        streamer.put([[BigInt(id)]]);
+      }
+      streamer.end();
+      return chunks;
+    };
+
+    it("does not decode the whole line for every token", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+
+      let total = 0;
+      let longest = 0;
+      const decode = tokenizer._tokenizer.decode.bind(tokenizer._tokenizer);
+      tokenizer._tokenizer.decode = (token_ids, ...args) => {
+        total += token_ids.length;
+        longest = Math.max(longest, token_ids.length);
+        return decode(token_ids, ...args);
+      };
+
+      const text = Array(100).fill("The quick brown fox jumps over the lazy dog").join(" ");
+      const length = tokenizer.encode(text, { add_special_tokens: false }).length;
+      const chunks = stream(tokenizer, text, { skip_prompt: true });
+
+      expect(chunks.join("")).toEqual(text);
+      expect(total).toBeLessThan(length * 10);
+      expect(longest).toBeLessThan(length / 10);
+    });
+
+    it("characters split across multiple tokens", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const chunks = stream(tokenizer, "Emoji 😀🎉 café 中文 done", { skip_prompt: true });
+      expect(chunks).toEqual(["Emoji ", "😀🎉 ", "café 中", "文", " ", "done"]);
+    });
+
+    it("tokenizer with clean_up_tokenization_spaces", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/t5-small");
+      const chunks = stream(tokenizer, "I don't think it's ok", { skip_prompt: true });
+      expect(chunks).toEqual(["I ", "don't ", "think ", "it's ", "ok"]);
+    });
+  });
 });
 
 describe("Dynamic Cache", () => {
