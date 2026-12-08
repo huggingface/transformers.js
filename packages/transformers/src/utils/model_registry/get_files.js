@@ -1,5 +1,5 @@
 import { get_tokenizer_files } from './get_tokenizer_files.js';
-import { get_model_files } from './get_model_files.js';
+import { get_config, get_model_files } from './get_model_files.js';
 import { get_processor_files } from './get_processor_files.js';
 
 /**
@@ -19,7 +19,10 @@ export async function get_files(modelId, options = {}) {
         files.push(...tokenizerFiles);
     }
     if (include_processor) {
-        const processorFiles = await get_processor_files(modelId, options);
+        const processorFiles = await get_processor_files(modelId, {
+            ...options,
+            config: await get_config(modelId, options),
+        });
         files.push(...processorFiles);
     }
 

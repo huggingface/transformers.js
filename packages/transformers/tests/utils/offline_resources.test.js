@@ -153,7 +153,11 @@ describe("required offline tokenizers", () => {
     const model = "offline/cohere-asr-v2";
     const options = { dtype: "fp32", local_files_only: true, revision: "test-revision" };
     const entries = new Map();
-    const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: async () => {} };
+    const cache = {
+      match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined),
+      put: jest.fn(async (key, response) => entries.set(key, await response.arrayBuffer())),
+      delete: async (key) => entries.delete(key),
+    };
     const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
     Object.assign(env, { useCustomCache: true, customCache: cache });
     try {
@@ -170,6 +174,33 @@ describe("required offline tokenizers", () => {
       expect(await ModelRegistry.is_pipeline_cached("asr", model, options)).toBe(false);
       for (const file of alignment) await cacheFixture(file);
       expect((await status()).allCached).toBe(true);
+
+      const preprocessor = "preprocessor_config.json";
+      const progress_callback = jest.fn();
+      await ModelRegistry.get_processor_files(model, { ...options, progress_callback });
+      expect(progress_callback).not.toHaveBeenCalled();
+      const manifest = entries.get(key(preprocessor));
+      entries.delete(key(preprocessor));
+      expect((await status()).files.filter((f) => !f.cached)).toEqual([{ file: preprocessor, cached: false }]);
+      const fetch = jest.fn(async () => new Response(manifest));
+      const online = { ...options, local_files_only: false, env: { fetch } };
+      expect((await ModelRegistry.is_pipeline_cached_files("asr", model, online)).allCached).toBe(false);
+      expect(fetch).not.toHaveBeenCalled();
+      // Standalone discovery may read the remote manifest, but never stores it.
+      await ModelRegistry.get_processor_files(model, { ...online, progress_callback });
+      expect(fetch).toHaveBeenCalled();
+      expect(cache.put).not.toHaveBeenCalled();
+      expect(progress_callback).not.toHaveBeenCalled();
+
+      entries.set(key(preprocessor), "malformed JSON");
+      await expect(ModelRegistry.get_processor_files(model, options)).rejects.toThrow(SyntaxError);
+      entries.set(key(preprocessor), manifest);
+      expect((await status()).allCached).toBe(true);
+      await ModelRegistry.clear_pipeline_cache("asr", model, options);
+      expect(entries.size).toBe(0);
+      const cleared = await status();
+      expect(cleared.allCached).toBe(false);
+      expect(cleared.files.every((f) => !f.cached)).toBe(true);
     } finally {
       Object.assign(env, saved);
     }

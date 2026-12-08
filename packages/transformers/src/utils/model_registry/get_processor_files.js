@@ -1,7 +1,6 @@
 import { IMAGE_PROCESSOR_NAME, PROCESSOR_NAME } from '../constants.js';
-import { getModelJSON } from '../hub.js';
+import { readRegistryJSON } from '../hub.js';
 import * as processors from '../../models/processors.js';
-import { get_file_metadata } from './get_file_metadata.js';
 
 /**
  * Returns the list of processor files that will be loaded for a model.
@@ -16,13 +15,19 @@ export async function get_processor_files(modelId, options = {}) {
         throw new Error('modelId is required');
     }
 
-    // Check if preprocessor_config.json exists
-    const metadata = await get_file_metadata(modelId, IMAGE_PROCESSOR_NAME, options);
-
-    if (!metadata.exists) return [];
-
-    const { processor_class } = await getModelJSON(modelId, IMAGE_PROCESSOR_NAME, true, options);
-    const processor = processors[processor_class];
+    // Cohere requires its processor even if its manifest is missing locally.
+    let processorClass = 'CohereAsrV2Processor';
+    if (options.config?.model_type !== 'cohere_asr_v2') {
+        const manifest = await readRegistryJSON(modelId, IMAGE_PROCESSOR_NAME, options, true);
+        if (manifest !== null) {
+            processorClass = manifest.processor_class;
+        } else {
+            // Standalone processor discovery may not have a model config yet.
+            const config = options.config ?? (await readRegistryJSON(modelId, 'config.json', options, true));
+            if (config?.model_type !== 'cohere_asr_v2') return [];
+        }
+    }
+    const processor = processors[processorClass];
     const files = [IMAGE_PROCESSOR_NAME];
     if (processor?.uses_processor_config) files.push(PROCESSOR_NAME);
     if (options.include_optional_files !== false && processor?.optional_files) files.push(...processor.optional_files);

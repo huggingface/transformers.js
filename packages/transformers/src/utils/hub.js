@@ -136,11 +136,21 @@ async function storeCachedResource(path_or_repo_id, filename, cache, cacheKey, r
  * @param {boolean} return_path Whether to return the path of the file instead of the file content.
  * @param {import('./cache.js').CacheInterface | null} cache The cache instance to use.
  * @param {AssetLoadingContext} context Captured resource-loading settings.
+ * @param {boolean} [writeCache=true] Store downloaded files when loading, but not when inspecting registry manifests.
  *
  * @throws Will throw an error if the file is not found and `fatal` is true.
  * @returns {Promise<string|Uint8Array|null>} A Promise that resolves with the file content as a Uint8Array if `return_path` is false, or the file path as a string if `return_path` is true.
  */
-async function loadResourceFile(path_or_repo_id, filename, fatal, options, return_path, cache, context) {
+async function loadResourceFile(
+    path_or_repo_id,
+    filename,
+    fatal,
+    options,
+    return_path,
+    cache,
+    context,
+    writeCache = true,
+) {
     const resource = context.resolve(path_or_repo_id, filename, cache);
     const { requestURL, localPath, remoteURL, localCacheKey, proposedCacheKey, validModelId } = resource;
 
@@ -274,6 +284,7 @@ async function loadResourceFile(path_or_repo_id, filename, fatal, options, retur
 
         // Only cache the response if:
         toCacheResponse =
+            writeCache &&
             cache && // 1. A caching system is available
             typeof Response !== 'undefined' && // 2. `Response` is defined (i.e., we are in a browser-like environment)
             response instanceof Response && // 3. result is a `Response` object (i.e., not a `FileResponse`)
@@ -415,6 +426,30 @@ async function loadResourceFile(path_or_repo_id, filename, fatal, options, retur
 
 /** @type {Map<string, Promise<string|Uint8Array|null>>} Pending file loads keyed by resource identity. */
 const INFLIGHT_LOADS = new Map();
+
+/** Read a JSON manifest for registry discovery without writing cache entries or dispatching download events.
+ * @internal
+ */
+export async function readRegistryJSON(modelId, filename, options, optional = false) {
+    const context = new AssetLoadingContext(options);
+    try {
+        const bytes = await loadResourceFile(
+            modelId,
+            filename,
+            true,
+            {},
+            false,
+            await context.getCache(),
+            context,
+            false,
+        );
+        return JSON.parse(new TextDecoder().decode(/** @type {Uint8Array} */ (bytes)));
+    } catch (err) {
+        if (optional && err instanceof ModelFileNotFoundError && (err.status === null || err.status === 404))
+            return null;
+        throw err;
+    }
+}
 
 /**
  * Retrieves a file from either a remote URL using the Fetch API or from the local file system using the FileSystem API.
