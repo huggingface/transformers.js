@@ -25,9 +25,12 @@ import { logger } from '../utils/logger.js';
  * @property {string} text The recognized text.
  * @property {Chunk[]} [chunks] When using `return_timestamps`, the `chunks` will become a list
  * containing all the various text chunks identified by the model.
+ * @property {{text: string, index: number}[]} [unaligned] Words that Cohere Transcribe 2 could not time, indexed among words with alignment labels.
+ * @property {string} [error] Explanation of incomplete or coarse-only word timing.
  *
  * @typedef {Object} AutomaticSpeechRecognitionSpecificParams Parameters specific to automatic-speech-recognition pipelines.
  * @property {boolean|'word'} [return_timestamps] Whether to return timestamps or not. Default is `false`.
+ * @property {'verbatim'|'clean'} [transcript_mode] Transcription style for Cohere Transcribe 2. Defaults to `verbatim`.
  * @property {number} [chunk_length_s] The length of audio chunks to process in seconds. Default is 0 (no chunking).
  * @property {number} [stride_length_s] The length of overlap between consecutive audio chunks in seconds. If not provided, defaults to `chunk_length_s / 6`.
  * @property {boolean} [force_full_sequences] Whether to force outputting full sequences or not. Default is `false`.
@@ -157,6 +160,7 @@ export class AutomaticSpeechRecognitionPipeline
             case 'moonshine':
                 return this._call_moonshine(audio, kwargs);
             case 'cohere_asr':
+            case 'cohere_asr_v2':
                 return this._call_cohere_asr(audio, kwargs);
             default:
                 throw new Error(
@@ -343,9 +347,15 @@ export class AutomaticSpeechRecognitionPipeline
         const sampling_rate = feature_extractor.config.sampling_rate;
         const preparedAudios = await prepareAudios(this, batchedAudio, sampling_rate);
 
-        const language = kwargs.language ?? 'en';
+        const v2 = this.model.config.model_type === 'cohere_asr_v2';
+        const { transcript_mode, return_timestamps, language: requestedLanguage, ...generation } = kwargs;
+        const language = requestedLanguage ?? (v2 ? null : 'en');
+        if (v2 && return_timestamps && return_timestamps !== 'word') {
+            throw new Error("Cohere Transcribe 2 supports only return_timestamps: 'word'.");
+        }
+        const timeWords = v2 && return_timestamps === 'word';
         // @ts-expect-error TS2339
-        const decoder_input_ids = this.processor.get_decoder_prompt_ids(language);
+        const decoder_input_ids = this.processor.get_decoder_prompt_ids(language, transcript_mode);
 
         const toReturn = [];
         for (const aud of preparedAudios) {
@@ -354,24 +364,54 @@ export class AutomaticSpeechRecognitionPipeline
             const audioChunks = feature_extractor.split_audio(aud);
 
             const chunk_texts = [];
+            const chunks = [];
+            const unaligned = [];
+            const errors = [];
+            let offset = 0;
             for (const chunk of audioChunks) {
-                const inputs = await this.processor(chunk);
+                if (v2 && chunk.length < feature_extractor.config.hop_length) continue;
+                const inputs = v2 ? await feature_extractor(chunk) : await this.processor(chunk);
 
-                const outputs = await this.model.generate({
-                    ...inputs,
-                    decoder_input_ids,
-                    ...kwargs,
-                });
-
-                const text = this.tokenizer
-                    .decode(/** @type {Tensor} */ (outputs)[0].tolist(), { skip_special_tokens: true })
-                    .trim();
-                chunk_texts.push(text);
+                // @ts-expect-error Only Cohere Transcribe 2 exposes the timing heads.
+                const encoded = timeWords ? await this.model.encode(inputs, true) : null;
+                try {
+                    const outputs = await this.model.generate({
+                        ...inputs,
+                        decoder_input_ids,
+                        ...(v2 ? generation : kwargs),
+                        ...(encoded && { encoder_outputs: encoded }),
+                        return_dict_in_generate: false,
+                    });
+                    const text = this.tokenizer
+                        .decode(/** @type {Tensor} */ (outputs)[0].tolist(), { skip_special_tokens: true })
+                        .trim();
+                    chunk_texts.push(text);
+                    if (encoded) {
+                        // @ts-expect-error Only Cohere Transcribe 2 exposes word alignment.
+                        const timed = await this.processor.align_word_timestamps(text, [encoded], language);
+                        const base = chunks.length + unaligned.length;
+                        for (const word of timed.chunks) {
+                            chunks.push({ text: word.text, timestamp: word.timestamp.map((s) => s + offset) });
+                        }
+                        for (const word of timed.unaligned ?? []) unaligned.push({ ...word, index: base + word.index });
+                        if (timed.error) errors.push(timed.error);
+                        offset +=
+                            (encoded.word_boundary_logits.dims[1] * feature_extractor.config.hop_length) /
+                            sampling_rate;
+                    }
+                } finally {
+                    if (encoded) for (const tensor of Object.values(encoded)) tensor.dispose();
+                }
             }
 
             // @ts-expect-error TS2339
             const full_text = this.processor.constructor.join_chunks(chunk_texts, language);
-            toReturn.push({ text: full_text });
+            toReturn.push({
+                text: full_text,
+                ...(timeWords && { chunks }),
+                ...(unaligned.length && { unaligned }),
+                ...(errors.length && { error: errors.join(' ') }),
+            });
         }
         return single ? toReturn[0] : toReturn;
     }

@@ -1,5 +1,7 @@
-import { pipeline, AutomaticSpeechRecognitionPipeline } from "../../src/transformers.js";
+import { pipeline, AutomaticSpeechRecognitionPipeline, Tensor } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
+import { fileURLToPath } from "node:url";
+import { jest } from "@jest/globals";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -7,6 +9,102 @@ const PIPELINE_ID = "automatic-speech-recognition";
 
 export default () => {
   describe("Automatic Speech Recognition", () => {
+    describe("Cohere Transcribe 2", () => {
+      // The fixture emits `word` until the incoming self-cache has seven positions, then EOS.
+      const model = fileURLToPath(new URL("../fixtures/cohere_asr_v2", import.meta.url));
+      let pipe;
+      beforeAll(async () => {
+        pipe = await pipeline(PIPELINE_ID, model, { dtype: "fp32", local_files_only: true });
+      });
+      afterAll(() => pipe?.dispose());
+
+      it("resolves the prompt slots without tokenizing the template", () => {
+        const processor = pipe.processor;
+        expect(processor.get_decoder_prompt_ids("en")).toEqual([13764, 7, 4, 5, 221, 62]);
+        expect(processor.get_decoder_prompt_ids()).toEqual([13764, 7, 4, 5, 221, 21]);
+        expect(processor.get_decoder_prompt_ids("de", "clean")).toEqual([13764, 7, 4, 5, 222, 76]);
+        expect(() => processor.get_decoder_prompt_ids("invalid")).toThrow(/language/);
+        expect(() => processor.get_decoder_prompt_ids(null, "invalid")).toThrow(/transcript_mode/);
+        expect(processor.constructor.join_chunks(["漢字", "かな"], null)).toBe("漢字かな");
+        expect(processor.constructor.join_chunks(["one", "two"], null)).toBe("one two");
+      });
+
+      it.each([2560, 2721])("trims padding and grows the self-cache from the full prompt (%i samples)", async (samples) => {
+        const inputs = await pipe.processor(new Float32Array(samples));
+        const frames = Math.floor(samples / 160);
+        expect(inputs.input_features.type).toBe("float32");
+        expect(Number(inputs.attention_mask.sum().item())).toBe(frames);
+        const encoded = await pipe.model.encode(inputs, true);
+        try {
+          expect(encoded["cross_attn.0.key"].dims).toEqual([1, 2, Math.ceil(frames / 8), 2]);
+          expect(encoded.word_boundary_logits.dims).toEqual([1, frames, 2]);
+          const direct = await pipe.model(inputs);
+          expect(direct["present.0.key"].dims[2]).toBe(6);
+          const forward = jest.spyOn(pipe.model, "forward");
+          try {
+            const output = await pipe.model.generate({ decoder_input_ids: inputs.decoder_input_ids, encoder_outputs: encoded });
+            expect(output.tolist()[0].slice(6)).toEqual([1n, 1n, 3n]);
+            const steps = await Promise.all(forward.mock.results.map(({ value }) => value));
+            expect(steps.map((step) => step["present.0.key"].dims[2])).toEqual([6, 7, 8]);
+          } finally {
+            forward.mockRestore();
+          }
+        } finally {
+          Object.values(encoded).forEach((tensor) => tensor.dispose());
+        }
+      });
+
+      it("runs one encoder per nonempty chunk and keeps concurrent requests independent", async () => {
+        const encode = jest.spyOn(pipe.model, "encode");
+        const config = pipe.processor.feature_extractor.config;
+        const previous = config.max_audio_clip_s;
+        config.max_audio_clip_s = 0.25;
+        try {
+          const [timed, batch] = await Promise.all([pipe(new Float32Array(4000), { return_timestamps: "word" }), pipe([new Float32Array(0), new Float32Array(8000)], { language: "de", transcript_mode: "clean", max_new_tokens: 1 })]);
+          expect(timed.chunks.map((c) => c.text)).toEqual(["word", "word"]);
+          expect(timed.chunks[1].timestamp[0]).toBeGreaterThanOrEqual(timed.chunks[0].timestamp[1]);
+          expect(batch[0]).toEqual({ text: "" });
+          expect(batch[1].text.split(" ").every((w) => w === "word")).toBe(true);
+          expect(encode).toHaveBeenCalledTimes(1 + batch[1].text.split(" ").length);
+          await expect(pipe(new Float32Array(4000), { return_timestamps: true })).rejects.toThrow(/'word'/);
+        } finally {
+          config.max_audio_clip_s = previous;
+          encode.mockRestore();
+        }
+      });
+
+      it("aligns supplied text without decoding, and reports words that cannot fit", async () => {
+        const forward = jest.spyOn(pipe.model, "forward");
+        try {
+          const align = (samples, text) => pipe.processor.align(pipe.model, new Float32Array(samples), text);
+          const result = await align(16000, "Straße word");
+          expect(result.chunks.map((c) => c.text)).toEqual(["Straße", "word"]);
+          expect((await align(160, "word word")).unaligned).toEqual([
+            { text: "word", index: 0 },
+            { text: "word", index: 1 },
+          ]);
+          expect(forward).not.toHaveBeenCalled();
+        } finally {
+          forward.mockRestore();
+        }
+      });
+
+      it("aligns folded labels across a chunk boundary and drops punctuation-only blanks", async () => {
+        // High scores spell [blank, strasse] [strasse, blank, word]. The
+        // first chunk's last CTC frame is only two spectrogram frames long.
+        const row = (ids, frames) => ({
+          word_timestamp_logits: new Tensor("float32", Float32Array.from(ids.flatMap((id) => [0, 1, 2, 3].map((i) => (i === id ? 10 : 0)))), [1, ids.length, 4]),
+          word_boundary_logits: new Tensor("float32", new Float32Array(frames * 2), [1, frames, 2]),
+        });
+        const rows = [row([2, 3], 10), row([3, 2, 1], 24)];
+        const result = await pipe.processor.align_word_timestamps("Straße ... word", rows, "de", false);
+        expect(result.chunks).toBeCloseToNested([
+          { text: "Straße", timestamp: [0.08, 0.18] },
+          { text: "word", timestamp: [0.26, 0.34] },
+        ]);
+        expect(await pipe.processor.align_word_timestamps("...", [])).toEqual({ chunks: [] });
+      });
+    });
     describe("whisper (tiny-random)", () => {
       const model_id = "Xenova/tiny-random-WhisperForConditionalGeneration";
       const SAMPLING_RATE = 16000;

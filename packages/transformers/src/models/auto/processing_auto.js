@@ -2,7 +2,7 @@
  * @module processors
  */
 
-import { IMAGE_PROCESSOR_NAME } from '../../utils/constants.js';
+import { IMAGE_PROCESSOR_NAME, PROCESSOR_NAME } from '../../utils/constants.js';
 import { getModelJSON } from '../../utils/hub.js';
 import { Processor } from '../../processing_utils.js';
 
@@ -46,7 +46,11 @@ export class AutoProcessor {
             options,
         );
 
-        const { image_processor_type, feature_extractor_type, processor_class } = preprocessorConfig;
+        const { image_processor_type, feature_extractor_type } = preprocessorConfig;
+        let { processor_class } = preprocessorConfig;
+        if (!processor_class && feature_extractor_type === 'CohereAsrFeatureExtractor') {
+            ({ processor_class } = await getModelJSON(pretrained_model_name_or_path, PROCESSOR_NAME, false, options));
+        }
         if (processor_class && AllProcessors[processor_class]) {
             return AllProcessors[processor_class].from_pretrained(pretrained_model_name_or_path, options);
         }

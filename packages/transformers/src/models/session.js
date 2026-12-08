@@ -107,7 +107,7 @@ async function getSession(
         session_options.externalData = externalData;
     }
 
-    if (cache_config && selectedDevice === 'webgpu') {
+    if ((cache_config || options.config?.model_type === 'cohere_asr_v2') && selectedDevice === 'webgpu') {
         const names = getCacheNames(options.config, {
             prefix: 'present',
             session_name,
