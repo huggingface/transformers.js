@@ -22,7 +22,6 @@
 
 import {
     ByteFallbackDecoder,
-    ByteLevelDecoder,
     FuseDecoder,
     ReplaceDecoder,
     SequenceDecoder,
@@ -56,8 +55,8 @@ const is_chinese_char = (cp) =>
     (cp >= 0xf900 && cp <= 0xfaff) ||
     (cp >= 0x2f800 && cp <= 0x2fa1f);
 
-// These decoders can restart at an ordinary word-start token. ByteLevel keeps
-// its space on restart; the SentencePiece sequence strips the first space.
+// The SentencePiece byte-fallback sequence can restart at a word-start token.
+// It strips the leading space when restarted.
 function wordStartMarker(tokenizer, options) {
     const decoder = tokenizer._tokenizer?.decoder;
     if (
@@ -69,7 +68,6 @@ function wordStartMarker(tokenizer, options) {
     ) {
         return null;
     }
-    if (decoder instanceof ByteLevelDecoder) return 'Ġ';
     if (!(decoder instanceof SequenceDecoder) || decoder.decoders.length !== 4) return null;
     const [replace, bytes, fuse, strip] = decoder.decoders;
     return replace instanceof ReplaceDecoder &&
@@ -154,7 +152,9 @@ export class TextStreamer extends BaseStreamer {
         this.callback_function = callback_function ?? stdout_write;
         this.token_callback_function = token_callback_function;
         this.decode_kwargs = { skip_special_tokens, ...decode_kwargs, ...kwargs };
-        wordStartMarkers.set(this, wordStartMarker(tokenizer, this.decode_kwargs));
+        this.decode_stream = tokenizer._createDecodeStream(this.decode_kwargs);
+        this.pending_text = '';
+        if (!this.decode_stream) wordStartMarkers.set(this, wordStartMarker(tokenizer, this.decode_kwargs));
 
         // variables used in the streaming process
         this.token_cache = [];
@@ -182,6 +182,32 @@ export class TextStreamer extends BaseStreamer {
 
         const tokens = value[0];
         this.token_callback_function?.(tokens);
+
+        if (this.decode_stream) {
+            const special = tokens.length === 1 && this.special_ids.has(tokens[0]);
+            if (special && this.decode_kwargs.skip_special_tokens) return;
+            if (is_prompt || special) {
+                if (special && !is_prompt) this.on_finalized_text(this._finishDecodeStream(), false);
+                this.on_finalized_text(this.tokenizer.decode(tokens, this.decode_kwargs), false);
+                return;
+            }
+            const delta = this.decode_stream.push(tokens);
+            let printable_text = '';
+            if (delta.endsWith('\n') || (delta && is_chinese_char(delta.charCodeAt(delta.length - 1)))) {
+                printable_text = this.pending_text + delta;
+                this.pending_text = '';
+            } else {
+                const boundary = delta.lastIndexOf(' ') + 1;
+                if (boundary) {
+                    printable_text = this.pending_text + delta.slice(0, boundary);
+                    this.pending_text = delta.slice(boundary);
+                } else {
+                    this.pending_text += delta;
+                }
+            }
+            this.on_finalized_text(printable_text, false);
+            return;
+        }
 
         // Handle special tokens: flush any existing text, then print or skip them
         if (tokens.length === 1 && this.special_ids.has(tokens[0])) {
@@ -233,7 +259,7 @@ export class TextStreamer extends BaseStreamer {
                 const word = piece?.slice(1);
                 if (piece?.startsWith(marker) && /^[A-Za-z]+$/.test(word) && text.endsWith(' ' + word)) {
                     this.token_cache = [tokens[0]];
-                    this.print_len = marker === 'Ġ' ? 1 : 0;
+                    this.print_len = 0;
                 }
             }
         }
@@ -241,12 +267,22 @@ export class TextStreamer extends BaseStreamer {
         this.on_finalized_text(printable_text, false);
     }
 
+    /** @private */
+    _finishDecodeStream() {
+        const text = this.pending_text + this.decode_stream.finish();
+        this.pending_text = '';
+        this.decode_stream = this.tokenizer._createDecodeStream(this.decode_kwargs);
+        return text;
+    }
+
     /**
      * Flushes any remaining cache and prints a newline to stdout.
      */
     end() {
         let printable_text;
-        if (this.token_cache.length > 0) {
+        if (this.decode_stream) {
+            printable_text = this._finishDecodeStream();
+        } else if (this.token_cache.length > 0) {
             const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
             printable_text = text.slice(this.print_len);
             this.token_cache = [];

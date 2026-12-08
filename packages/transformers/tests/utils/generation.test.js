@@ -526,6 +526,34 @@ describe("Streamers", () => {
   });
 
   describe("incremental decoding", () => {
+    it("pushes each generated row once and emits completed words before end", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const rows = [];
+      const createStream = tokenizer._tokenizer.createDecodeStream.bind(tokenizer._tokenizer);
+      tokenizer._tokenizer.createDecodeStream = (options) => {
+        const stream = createStream(options);
+        return {
+          push(ids) {
+            rows.push([...ids]);
+            return stream.push(ids);
+          },
+          finish: () => stream.finish(),
+        };
+      };
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (text) => chunks.push(text) });
+      const encode = (text) => tokenizer.encode(text, { add_special_tokens: false }).map(BigInt);
+      const first = encode("He's now");
+      const second = encode(" working");
+      streamer.put([[0n]]);
+      streamer.put([first]);
+      streamer.put([second]);
+      expect(chunks.join("")).toBe("He's now ");
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode([...first, ...second]));
+      expect(rows).toEqual([first, second]);
+    });
+
     it("retains the BERT word boundary across filtered tokens in one row", async () => {
       const tokenizer = await AutoTokenizer.from_pretrained("Xenova/bert-base-uncased");
       const chunks = [];
@@ -600,7 +628,12 @@ describe("Streamers", () => {
 
       const text = Array(100).fill("The quick brown fox jumps over the lazy dog").join(" ");
       const length = tokenizer.encode(text, { add_special_tokens: false }).length;
-      const chunks = stream(tokenizer, text, { skip_prompt: true });
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[0n]]);
+      for (const id of tokenizer.encode(text, { add_special_tokens: false })) streamer.put([[BigInt(id)]]);
+      expect(chunks.join("")).toBe(text.slice(0, text.lastIndexOf(" ") + 1));
+      streamer.end();
 
       expect(chunks.join("")).toEqual(text);
       expect(total).toBeLessThan(length * 10);

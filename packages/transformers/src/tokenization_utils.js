@@ -10,7 +10,15 @@
  * @module tokenizers
  */
 
-import { Tokenizer } from '@huggingface/tokenizers';
+import {
+    ByteLevelDecoder,
+    FuseDecoder,
+    MetaspaceDecoder,
+    ReplaceDecoder,
+    StripDecoder,
+    Tokenizer,
+    WordPieceDecoder,
+} from '@huggingface/tokenizers';
 import { Template } from '@huggingface/jinja';
 import { Callable } from './utils/generic.js';
 
@@ -639,6 +647,31 @@ export class PreTrainedTokenizer
             skip_special_tokens,
             clean_up_tokenization_spaces,
         });
+    }
+
+    /** @internal */
+    _createDecodeStream(options) {
+        if (
+            this.decode !== PreTrainedTokenizer.prototype.decode ||
+            this.decode_single !== PreTrainedTokenizer.prototype.decode_single
+        ) {
+            return null;
+        }
+        // Other decoders (including arbitrary Sequence decoders) buffer until finish().
+        // Keep streaming those through decode() so users still receive word callbacks.
+        const { decoder } = this._tokenizer;
+        if (
+            !decoder ||
+            decoder instanceof ByteLevelDecoder ||
+            decoder instanceof WordPieceDecoder ||
+            decoder instanceof MetaspaceDecoder ||
+            decoder instanceof ReplaceDecoder ||
+            decoder instanceof FuseDecoder ||
+            decoder instanceof StripDecoder
+        ) {
+            return this._tokenizer.createDecodeStream(options);
+        }
+        return null;
     }
 
     /**
