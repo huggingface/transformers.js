@@ -1,5 +1,4 @@
 import { CohereAsrProcessor } from '../cohere_asr/processing_cohere_asr.js';
-import { caseFold } from 'unicode-case-folding';
 import { getModelJSON } from '../../utils/hub.js';
 import { PreTrainedTokenizer } from '../../tokenization_utils.js';
 import { Tensor } from '../../utils/tensor.js';
@@ -12,6 +11,13 @@ function usesNoSpaces(text, language) {
         /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/u.test(c),
     );
     return 2 * cjk.length > letters.length;
+}
+
+// Unicode case folding (Python's `str.casefold`) for every character of the
+// alignment vocabulary: the round trip expands "ß" to "ss", and "ς" is the
+// only lowercase form that survives it.
+function caseFold(text) {
+    return text.toLowerCase().toUpperCase().toLowerCase().replaceAll('ς', 'σ');
 }
 
 export class CohereAsrV2Processor extends CohereAsrProcessor {
