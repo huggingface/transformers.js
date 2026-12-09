@@ -204,20 +204,19 @@ export function withResponseProtocol(
             // first token). So unless the caller passes `enable_thinking: true`, thinking only continues
             // when the prompt already started it. See #1791.
             if (context?.enable_thinking === true) return state;
-            const startedThinking =
-                state.phase === 'thinking' ||
-                (state.phase === 'thinkingRegex' && !state.progress.accepted) ||
-                (state.phase === 'start' && state.structured === undefined && state.content === undefined);
-            if (startedThinking) {
-                if (context?.enable_thinking === false)
-                    throw new Error('Thinking is disabled but the prompt prefills an unfinished thinking region.');
-                return state;
+            if (state.phase === 'start') {
+                if (state.structured !== undefined) return payload(state.structured);
+                if (state.content !== undefined)
+                    return { phase: 'content', progress: state.content, opener: protocol.contentOpen! };
             }
-            if (state.phase !== 'start') return state;
-            if (state.structured !== undefined) return payload(state.structured);
-            if (state.content !== undefined)
-                return { phase: 'content', progress: state.content, opener: protocol.contentOpen! };
-            throw new Error('The prompt is incompatible with disabled thinking.');
+            // A remaining start state can only continue the thinking opener.
+            const startedThinking =
+                state.phase === 'start' ||
+                state.phase === 'thinking' ||
+                (state.phase === 'thinkingRegex' && !state.progress.accepted);
+            if (startedThinking && context?.enable_thinking === false)
+                throw new Error('Thinking is disabled but the prompt prefills an unfinished thinking region.');
+            return state;
         },
         transition,
         viable: (state) => state.phase !== 'dead',
