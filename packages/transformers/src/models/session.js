@@ -18,7 +18,7 @@ import { logger } from '../utils/logger.js';
  * @param {string} pretrained_model_name_or_path The path to the directory containing the model file.
  * @param {string} fileName The name of the model file.
  * @param {import('../utils/hub.js').PretrainedModelOptions} options Additional options for loading the model.
- * @param {boolean} [cache_config=false] Whether to compute cache shapes for GPU-pinned outputs.
+ * @param {boolean|string[]} [cache_config=false] GPU-pinned output names, or `true` to derive the standard KV cache names.
  * @param {string} [session_name] The name of the session (used to determine cache shapes).
  * @returns {Promise<{buffer_or_path: Uint8Array|string, session_options: Object, session_config: Object}>} A Promise that resolves to the data needed to create an InferenceSession object.
  * @private
@@ -90,29 +90,32 @@ async function getSession(
         );
     }
 
-    const bufferOrPathPromise = getCoreModelFile(pretrained_model_name_or_path, fileName, options, suffix);
-
     // Handle onnx external data files
     const use_external_data_format = options.use_external_data_format ?? custom_config.use_external_data_format;
-    const externalData = await getModelDataFiles(
-        pretrained_model_name_or_path,
-        fileName,
-        suffix,
-        options,
-        use_external_data_format,
-        session_options,
-    );
+    const [buffer_or_path, externalData] = await Promise.all([
+        getCoreModelFile(pretrained_model_name_or_path, fileName, options, suffix),
+        getModelDataFiles(
+            pretrained_model_name_or_path,
+            fileName,
+            suffix,
+            options,
+            use_external_data_format,
+            session_options,
+        ),
+    ]);
 
     if (externalData.length > 0 && (!apis.IS_NODE_ENV || externalData.some((data) => typeof data !== 'string'))) {
         session_options.externalData = externalData;
     }
 
-    if (cache_config && selectedDevice === 'webgpu') {
-        const names = getCacheNames(options.config, {
-            prefix: 'present',
-            session_name,
-        });
-        if (names.size > 0 && !isONNXProxy()) {
+    if (cache_config && selectedDevice === 'webgpu' && !isONNXProxy()) {
+        const names = Array.isArray(cache_config)
+            ? new Set(cache_config)
+            : getCacheNames(options.config, {
+                  prefix: 'present',
+                  session_name,
+              });
+        if (names.size > 0) {
             // Only set preferredOutputLocation if names are present and we aren't proxying ONNX
             /** @type {Record<string, import('onnxruntime-common').Tensor.DataLocation>} */
             const preferredOutputLocation = {};
@@ -123,7 +126,6 @@ async function getSession(
         }
     }
 
-    const buffer_or_path = await bufferOrPathPromise;
     const session_config = {
         dtype: selectedDtype,
         device: selectedDevice,
@@ -137,28 +139,34 @@ async function getSession(
  * @param {string} pretrained_model_name_or_path The path to the directory containing the model file.
  * @param {Record<string, string>} names The names of the model files to load.
  * @param {import('../utils/hub.js').PretrainedModelOptions} options Additional options for loading the model.
- * @param {Record<string, true>} [cache_sessions] A map from session name to `true`, indicating which
- *   sessions should have GPU-pinned KV cache outputs.
+ * @param {Record<string, true|string[]>} [cache_sessions] Session names mapped to GPU-pinned output names
+ *   or `true` for standard KV caches.
  * @returns {Promise<Record<string, any>>} A Promise that resolves to a dictionary of InferenceSession objects.
  * @private
  */
 export async function constructSessions(pretrained_model_name_or_path, names, options, cache_sessions = undefined) {
-    return Object.fromEntries(
-        await Promise.all(
-            Object.keys(names).map(async (name) => {
-                const cache_config = cache_sessions?.[name] ?? false;
-                const { buffer_or_path, session_options, session_config } = await getSession(
-                    pretrained_model_name_or_path,
-                    names[name],
-                    options,
-                    cache_config,
-                    name,
-                );
-                const session = await createInferenceSession(buffer_or_path, session_options, session_config);
-                return [name, session];
-            }),
-        ),
+    const results = await Promise.allSettled(
+        Object.keys(names).map(async (name) => {
+            const cache_config = cache_sessions?.[name] ?? false;
+            const { buffer_or_path, session_options, session_config } = await getSession(
+                pretrained_model_name_or_path,
+                names[name],
+                options,
+                cache_config,
+                name,
+            );
+            return [name, await createInferenceSession(buffer_or_path, session_options, session_config)];
+        }),
     );
+    const failure = results.find((result) => result.status === 'rejected');
+    const sessions = Object.fromEntries(
+        results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])),
+    );
+    if (failure) {
+        await Promise.allSettled(Object.values(sessions).map((session) => session.release()));
+        throw failure.reason;
+    }
+    return sessions;
 }
 
 /**
