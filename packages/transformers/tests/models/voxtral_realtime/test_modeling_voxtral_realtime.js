@@ -1,6 +1,6 @@
 import { jest } from "@jest/globals";
 
-import { VoxtralRealtimeForConditionalGeneration, VoxtralRealtimeProcessor, Tensor } from "../../../src/transformers.js";
+import { VoxtralRealtimeForConditionalGeneration, VoxtralRealtimeProcessor, Tensor, LogitsProcessor, LogitsProcessorList, StoppingCriteria, StoppingCriteriaList } from "../../../src/transformers.js";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../../init.js";
 
@@ -17,6 +17,12 @@ export default () => {
       model = await VoxtralRealtimeForConditionalGeneration.from_pretrained(model_id, DEFAULT_MODEL_OPTIONS);
       processor = await VoxtralRealtimeProcessor.from_pretrained(model_id);
     }, MAX_MODEL_LOAD_TIME);
+
+    // Helper: a list holding one item (the lists' constructor takes no items)
+    function listOf(list, item) {
+      list.push(item);
+      return list;
+    }
 
     // Helper: generate a 1-second 440Hz sine wave
     function syntheticAudio() {
@@ -113,8 +119,7 @@ export default () => {
             28478n,
             28478n,
             28478n,
-            /* </s>: the audio ran out */
-            2n,
+            /* No token for the step after: the audio ran out */
           ],
         ]);
       },
@@ -143,13 +148,13 @@ export default () => {
         });
 
         // Same output as without delays — generation is deterministic
-        expect(outputs.tolist()).toEqual([[1n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 28478n, 28478n, 28478n, 28478n, 28478n, 28478n, 2n]]);
+        expect(outputs.tolist()).toEqual([[1n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 32n, 28478n, 28478n, 28478n, 28478n, 28478n, 28478n]]);
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
     it(
-      "ends with </s> when the audio runs out, without decoding a step that has no audio",
+      "stops on the last step that had audio, without a token for the next one",
       async () => {
         const audio = syntheticAudio();
         const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
@@ -162,12 +167,12 @@ export default () => {
           });
 
           // 1 s of audio is 44 audio tokens. The prefill consumes 39 of them and samples the first token,
-          // the next five tokens consume one each, and the step after that has no audio left: it must end
-          // the sequence rather than decode the text embedding alone.
+          // the next five consume one each, and the step after that has no audio left: generation stops
+          // there, without decoding it and without a token for it.
           const generated = outputs.tolist()[0].slice(first_chunk.input_ids.dims[1]);
-          expect(generated).toHaveLength(7);
-          expect(generated.at(-1)).toBe(2n);
-          expect(decoder_run).toHaveBeenCalledTimes(generated.length - 1);
+          expect(generated).toHaveLength(6);
+          expect(generated.every((id) => id === 28478n)).toBe(true);
+          expect(decoder_run).toHaveBeenCalledTimes(generated.length);
         } finally {
           decoder_run.mockRestore();
         }
@@ -176,100 +181,152 @@ export default () => {
     );
 
     it(
-      "ends with </s> even when min_new_tokens would mask it",
+      "keeps the audio-only step away from processors, the stopping criterion and the streamer",
       async () => {
         const audio = syntheticAudio();
         const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
+        const prompt_len = first_chunk.input_ids.dims[1];
 
-        const outputs = await model.generate({
-          input_ids: first_chunk.input_ids,
-          input_features: buildInputFeaturesGenerator(audio),
-          max_new_tokens: 100,
-          // Past the seven tokens this audio yields: the processor that masks </s>
-          // until then must not be able to keep generation decoding audio-less steps.
-          min_new_tokens: 20,
-        });
+        async function run(generation_config) {
+          const processor_calls = [];
+          const criterion_ids = [];
+          const decoding = new (class extends LogitsProcessor {
+            _call(input_ids, logits) {
+              // A copy: the loop appends to these arrays in place.
+              processor_calls.push(input_ids.map((ids) => [...ids]));
+              return logits;
+            }
+          })();
+          const criterion = new (class extends StoppingCriteria {
+            _call(input_ids) {
+              criterion_ids.push(input_ids.map((ids) => [...ids]));
+              return input_ids.map(() => false);
+            }
+          })();
 
-        const generated = outputs.tolist()[0].slice(first_chunk.input_ids.dims[1]);
-        expect(generated).toHaveLength(7);
-        expect(generated.at(-1)).toBe(2n);
+          const streamed = [];
+          let ends = 0;
+          let put_after_end = false;
+          const streamer = {
+            put: (ids) => {
+              if (ends) put_after_end = true;
+              streamed.push(...ids[0]);
+            },
+            end: () => {
+              ++ends;
+            },
+          };
+
+          const decoder_run = jest.spyOn(model.sessions["decoder_model_merged"], "run");
+          let outputs;
+          let decoder_calls;
+          try {
+            outputs = await model.generate({
+              input_ids: first_chunk.input_ids,
+              input_features: buildInputFeaturesGenerator(audio),
+              max_new_tokens: 100,
+              generation_config,
+              logits_processor: listOf(new LogitsProcessorList(), decoding),
+              stopping_criteria: listOf(new StoppingCriteriaList(), criterion),
+              streamer,
+            });
+            decoder_calls = decoder_run.mock.calls.length;
+          } finally {
+            decoder_run.mockRestore();
+          }
+          return {
+            sequence: outputs.tolist()[0],
+            generated: outputs.tolist()[0].slice(prompt_len),
+            decoder_calls,
+            processor_calls,
+            criterion_ids,
+            streamed,
+            ends,
+            put_after_end,
+          };
+        }
+
+        // The same contract with EOS stopping configured, disabled, and naming no token.
+        for (const generation_config of [undefined, { eos_token_id: null }, { eos_token_id: [] }]) {
+          const result = await run(generation_config);
+          const { generated } = result;
+
+          // No processor call and no criterion call for the step whose audio ran out: these
+          // counts are the decoder's. A processor runs before sampling, so the last one sees
+          // the result without its final token; a criterion runs after, so it sees the result.
+          expect(result.processor_calls).toHaveLength(result.decoder_calls);
+          expect(result.criterion_ids).toHaveLength(result.decoder_calls);
+          expect(result.processor_calls.at(-1)).toEqual([result.sequence.slice(0, -1)]);
+          expect(result.criterion_ids.at(-1)).toEqual([result.sequence]);
+
+          // The streamer gets the prompt and then exactly the returned tokens, and is closed once.
+          expect(result.streamed).toEqual([...first_chunk.input_ids.tolist()[0], ...generated]);
+          expect(result.ends).toBe(1);
+          expect(result.put_after_end).toBe(false);
+        }
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
     it(
-      "ends with </s> when sampling",
+      "does not add a token for an eos_token_id this call names",
       async () => {
         const audio = syntheticAudio();
         const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
+        const prompt_len = first_chunk.input_ids.dims[1];
 
-        const outputs = await model.generate({
-          input_ids: first_chunk.input_ids,
-          input_features: buildInputFeaturesGenerator(audio),
-          max_new_tokens: 100,
-          do_sample: true,
-          temperature: 0.8,
-          // Sampling reads the same logits: `min_new_tokens` masks </s> here too,
-          // and a masked row is a uniform distribution over the vocabulary.
-          min_new_tokens: 20,
-        });
+        async function run(extra) {
+          const outputs = await model.generate({
+            input_ids: first_chunk.input_ids,
+            input_features: buildInputFeaturesGenerator(audio),
+            max_new_tokens: 100,
+            ...extra,
+          });
+          return outputs.tolist()[0].slice(prompt_len);
+        }
 
-        const generated = outputs.tolist()[0].slice(first_chunk.input_ids.dims[1]);
-        expect(generated).toHaveLength(7);
-        expect(generated.at(-1)).toBe(2n);
+        // A named end-of-sequence token cannot be reported for a step the decoder never ran:
+        // the audio ends the same way whichever token this call would have ended on.
+        const plain = await run({});
+        expect(await run({ eos_token_id: 3 })).toEqual(plain);
+        expect(await run({ generation_config: { eos_token_id: 4 } })).toEqual(plain);
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
     it(
-      "ends on a per-call eos_token_id",
+      "does not decode an audio-less step to satisfy min_new_tokens",
       async () => {
         const audio = syntheticAudio();
         const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
 
-        // The model's own </s> is 2; this call ends on 3 instead, and the forced
-        // step must end on the token this call named, not on the stored config's.
-        const outputs = await model.generate({
-          input_ids: first_chunk.input_ids,
-          input_features: buildInputFeaturesGenerator(audio),
-          max_new_tokens: 100,
-          eos_token_id: 3,
-        });
+        async function run(extra) {
+          const outputs = await model.generate({
+            input_ids: first_chunk.input_ids,
+            input_features: buildInputFeaturesGenerator(audio),
+            max_new_tokens: 100,
+            min_new_tokens: 20,
+            ...extra,
+          });
+          return outputs.tolist()[0].slice(first_chunk.input_ids.dims[1]);
+        }
 
-        const generated = outputs.tolist()[0].slice(first_chunk.input_ids.dims[1]);
-        expect(generated.at(-1)).toBe(3n);
+        // Past the six tokens this audio yields the minimum cannot be met, and the audio
+        // ending stops generation anyway. Sampling reads the same stop: it is not a token.
+        expect(await run({})).toHaveLength(6);
+        expect(await run({ do_sample: true, temperature: 0.8 })).toHaveLength(6);
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
     it(
-      "ends on an eos_token_id from a per-call generation_config",
+      "generates when max_new_tokens comes first",
       async () => {
         const audio = syntheticAudio();
         const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
 
-        const outputs = await model.generate({
-          input_ids: first_chunk.input_ids,
-          input_features: buildInputFeaturesGenerator(audio),
-          max_new_tokens: 100,
-          generation_config: { eos_token_id: 4 },
-        });
-
-        const generated = outputs.tolist()[0].slice(first_chunk.input_ids.dims[1]);
-        expect(generated.at(-1)).toBe(4n);
-      },
-      MAX_TEST_EXECUTION_TIME,
-    );
-
-    it(
-      "generates without an eos_token_id when max_new_tokens comes first",
-      async () => {
-        const audio = syntheticAudio();
-        const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
-
-        // Only a step whose audio has run out needs an end-of-sequence token. A call
-        // that stops on `max_new_tokens` with audio to spare never takes that step,
-        // so it must not be rejected for the lack of one.
+        // A call that stops on `max_new_tokens` with audio to spare never reaches the
+        // step whose audio ran out.
         const outputs = await model.generate({
           input_ids: first_chunk.input_ids,
           input_features: buildInputFeaturesGenerator(audio),
@@ -284,129 +341,72 @@ export default () => {
     );
 
     it(
-      "ends on a per-call eos_token_id when the model stores none",
+      "return_dict_in_generate keeps the same sequence, and the cache is released",
       async () => {
         const audio = syntheticAudio();
         const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
+        const prompt_len = first_chunk.input_ids.dims[1];
 
-        // Ending a step whose audio ran out has to read the eos_token_id of this call,
-        // not the model's stored one: a model that stores none still ends correctly
-        // when the caller passes one.
-        const storedGenerationEos = model.generation_config.eos_token_id;
-        const storedTextEos = model.config.text_config.eos_token_id;
-        model.generation_config.eos_token_id = null;
-        model.config.text_config.eos_token_id = null;
-        try {
-          const outputs = await model.generate({
+        const generated = (
+          await model.generate({
             input_ids: first_chunk.input_ids,
             input_features: buildInputFeaturesGenerator(audio),
             max_new_tokens: 100,
-            eos_token_id: 3,
-          });
+          })
+        )
+          .tolist()[0]
+          .slice(prompt_len);
 
-          const generated = outputs.tolist()[0].slice(first_chunk.input_ids.dims[1]);
-          expect(generated.at(-1)).toBe(3n);
+        const dict = await model.generate({
+          input_ids: first_chunk.input_ids,
+          input_features: buildInputFeaturesGenerator(audio),
+          max_new_tokens: 100,
+          return_dict_in_generate: true,
+        });
+        try {
+          expect(dict.sequences.tolist()[0].slice(prompt_len)).toEqual(generated);
+          // The last step that had audio is the last one that advanced the cache.
+          expect(dict.past_key_values).toBeDefined();
         } finally {
-          model.generation_config.eos_token_id = storedGenerationEos;
-          model.config.text_config.eos_token_id = storedTextEos;
+          await dict.past_key_values?.dispose();
         }
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
     it(
-      "ends without an eos_token_id once the audio runs out, without an extra token",
+      "returns the prompt alone when the audio is empty",
       async () => {
         const audio = syntheticAudio();
         const first_chunk = await processor(audio.subarray(0, processor.num_samples_first_audio_chunk), { is_streaming: true, is_first_audio_chunk: true });
-        const prompt_len = first_chunk.input_ids.dims[1];
+        const prompt = first_chunk.input_ids.tolist()[0];
 
-        const with_eos = (
-          await model.generate({
-            input_ids: first_chunk.input_ids,
-            input_features: buildInputFeaturesGenerator(audio),
-            max_new_tokens: 100,
-          })
-        )
-          .tolist()[0]
-          .slice(prompt_len);
-
-        // A step whose audio has run out has nothing to decode and, without an
-        // end-of-sequence token, nothing to end on either: generation stops on the
-        // last step that had audio, and the streamer closes normally.
-        const streamed = [];
-        let ends = 0;
-        let put_after_end = false;
-        const streamer = {
-          put: (ids) => {
-            if (ends) put_after_end = true;
-            streamed.push(...ids[0]);
-          },
-          end: () => {
-            ++ends;
-          },
-        };
-        const decoder_run = jest.spyOn(model.sessions["decoder_model_merged"], "run");
-        let generated;
-        try {
-          const outputs = await model.generate({
-            input_ids: first_chunk.input_ids,
-            input_features: buildInputFeaturesGenerator(audio),
-            max_new_tokens: 100,
-            generation_config: { eos_token_id: null },
-            streamer,
-          });
-          generated = outputs.tolist()[0].slice(prompt_len);
-
-          // The same run as with `</s>`, minus the token it would have forced.
-          expect(generated).toEqual(with_eos.slice(0, -1));
-          // The streamer receives exactly the returned tokens, and is closed once.
-          expect(streamed).toHaveLength(prompt_len + generated.length);
-          expect(streamed.slice(prompt_len)).toEqual(generated);
-          expect(ends).toBe(1);
-          expect(put_after_end).toBe(false);
-          // The step whose audio ran out is never decoded.
-          expect(decoder_run).toHaveBeenCalledTimes(generated.length);
-        } finally {
-          decoder_run.mockRestore();
+        async function* noMoreChunks() {
+          // The first read already finds the stream exhausted.
+          yield* [];
         }
 
-        // A budget that masks `</s>` does not change where the run ends.
-        const minned = (
-          await model.generate({
-            input_ids: first_chunk.input_ids,
-            input_features: buildInputFeaturesGenerator(audio),
-            max_new_tokens: 100,
-            min_new_tokens: 20,
-            generation_config: { eos_token_id: null },
-          })
-        )
-          .tolist()[0]
-          .slice(prompt_len);
-        expect(minned).toEqual(generated);
-
-        // `return_dict_in_generate` keeps the same sequence with EOS stopping off.
-        const dict = await model.generate({
+        const streamed = [];
+        let ends = 0;
+        const outputs = await model.generate({
           input_ids: first_chunk.input_ids,
-          input_features: buildInputFeaturesGenerator(audio),
+          input_features: noMoreChunks(),
           max_new_tokens: 100,
-          generation_config: { eos_token_id: null },
-          return_dict_in_generate: true,
+          streamer: {
+            put: (ids) => {
+              streamed.push(...ids[0]);
+            },
+            end: () => {
+              ++ends;
+            },
+          },
         });
-        expect(dict.sequences.tolist()[0].slice(prompt_len)).toEqual(generated);
 
-        // An empty list names no token either, and ends the same way.
-        const empty_list = (
-          await model.generate({
-            input_ids: first_chunk.input_ids,
-            input_features: buildInputFeaturesGenerator(audio),
-            max_new_tokens: 100,
-            generation_config: { eos_token_id: [] },
-          })
-        )
-          .tolist()[0]
-          .slice(prompt_len);
-        expect(empty_list).toEqual(generated);
+        // There is no audio for even the prompt's positions: nothing is decoded, the
+        // result is the prompt, and the streamer receives it and is closed once.
+        expect(outputs.tolist()).toEqual([prompt]);
+        expect(streamed).toEqual(prompt);
+        expect(ends).toBe(1);
       },
       MAX_TEST_EXECUTION_TIME,
     );
