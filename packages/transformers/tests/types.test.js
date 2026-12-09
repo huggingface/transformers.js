@@ -2,6 +2,12 @@ import ts from "typescript";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertFreshArtifact } from "./utils/artifacts.js";
+
+// These suites compile test sources against the DECLARATIONS typegen emits
+// (packages/transformers/types/), not against src/. A stale or missing types/
+// directory would silently describe an older build, so freshness is asserted
+// before the suites run (#1985).
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TSCONFIG_PATH = resolve(__dirname, "..", "tsconfig.json");
@@ -59,6 +65,10 @@ function getDiagnosticsFromSource(source) {
 }
 
 describe("TypeScript compilation succeeds", () => {
+  beforeAll(() => {
+    assertFreshArtifact("types/transformers.d.ts", "pnpm --filter @huggingface/transformers build");
+  });
+
   const DIR = "tests/types/";
   const FILES = ["pipelines.ts", "cache.ts", "tokenizers.ts", "model_registry.ts"];
   for (const file of FILES) {

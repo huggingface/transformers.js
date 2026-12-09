@@ -1,5 +1,6 @@
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
+import { assertFreshArtifact } from "./utils/artifacts.js";
 
 // These are consumption tests of freshly built distribution files, not source-import scans.
 // Run the package build before this suite. No Node polyfills, aliases or externalization are used.
@@ -14,6 +15,10 @@ const inspect = async (name) => {
 };
 
 describe("browser distribution consumption without Node polyfills", () => {
+  beforeAll(() => {
+    for (const name of artifacts) assertFreshArtifact(`dist/${name}`, "pnpm --filter @huggingface/transformers build");
+  });
+
   it.each(artifacts)("does not import Node timers from %s", async (name) => {
     const imports = await inspect(name);
     expect(imports.filter(({ path }) => /^(?:node:)?timers\/promises$/.test(path))).toEqual([]);

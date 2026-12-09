@@ -8,6 +8,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "test": "pnpm -r test",
+    "test:artifacts": "pnpm --filter @huggingface/transformers build && pnpm --filter @huggingface/transformers exec jest --verbose browser_artifacts types.test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "dev": "node scripts/dev.mjs"
