@@ -148,6 +148,15 @@ describe("explicit thinking opt-out", () => {
     expect(isAllowed(enabled, "{".charCodeAt(0))).toBe(true);
   });
 
+  it.each([false, true])("switches thinking from %j on the same tokenizer without a start anchor", (first) => {
+    const source = { ...gemmaTokenizer, response_template: { fields: gemmaTokenizer.response_template.fields } };
+    for (const enable_thinking of [first, !first]) {
+      const scores = scoresFor(source, prompt, { enable_thinking });
+      expect(isAllowed(scores, openerId)).toBe(enable_thinking);
+      expect(isAllowed(scores, "{".charCodeAt(0))).toBe(true);
+    }
+  });
+
   it("falls back to the plain constraint for a malformed content field even with thinking enabled", () => {
     const { fields } = gemmaTokenizer.response_template;
     const malformed = { ...gemmaTokenizer, response_template: { ...gemmaTokenizer.response_template, fields: { ...fields, content: "text" } } };
@@ -414,7 +423,7 @@ describe("StructuredOutputProcessor", () => {
     expect(isAllowed(final, EOS_TOKEN_ID)).toBe(true);
   });
 
-  it("applies constraints immediately when thinking is skipped", async () => {
+  it("allows a direct regex answer to finish without a thinking block", async () => {
     const processor = new StructuredOutputProcessor(thinkingTokenizer, { type: "regex", regex: "answer: \\d+" });
     const inputIds = await consume(processor, "answer: 42");
     const final = logits();
