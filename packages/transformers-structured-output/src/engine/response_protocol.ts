@@ -1,3 +1,4 @@
+import { isRecord } from './is_record';
 import { compileRegex, compileSearchRegex } from './regex';
 import type { ConstraintState, TokenizerSource } from './types';
 
@@ -362,9 +363,6 @@ function advanceLiteralSearch(
 const warnedTemplates = new Set<string>();
 
 type TemplateField = Record<string, unknown>;
-function isTemplateField(value: unknown): value is TemplateField {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /**
  * Builds the thinking-aware protocol from the tokenizer's response template. Templates the
@@ -373,9 +371,9 @@ function isTemplateField(value: unknown): value is TemplateField {
  */
 export function responseProtocol(source: TokenizerSource): ProtocolConfig | undefined {
     const template = (source as { response_template?: unknown }).response_template;
-    if (!isTemplateField(template) || !isTemplateField(template.fields)) return undefined;
+    if (!isRecord(template) || !isRecord(template.fields)) return undefined;
     const { reasoning_content: thinking, content } = template.fields;
-    if (!isTemplateField(thinking) || !isTemplateField(content)) return undefined;
+    if (!isRecord(thinking) || !isRecord(content)) return undefined;
     try {
         return buildProtocol(template, thinking, content);
     } catch (error) {
