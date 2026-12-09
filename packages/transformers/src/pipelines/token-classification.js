@@ -205,11 +205,11 @@ function getTag(entity) {
  * @param {number[]} ids Full input_ids for the sequence (indexed by `token.index`), used to re-decode
  *   each group so the joined `word` matches what the tokenizer would produce.
  * @param {any} tokenizer
- * @param {Set<number>} [breaks] Positions in `tokens` that follow a token dropped by `ignore_labels`.
+ * @param {Set<number>} breaks Positions in `tokens` that follow a token dropped by `ignore_labels`.
  *   No group continues across such a position.
  * @returns {_Grouped[]}
  */
-function groupEntities(tokens, ids, tokenizer, breaks = new Set()) {
+function groupEntities(tokens, ids, tokenizer, breaks) {
     /** @type {{ tag: string, start: number, end: number }[]} */
     const groups = []; // each entry is a [start, end) slice into `tokens`, plus the shared tag
     let openTag = null; // null = no open group
