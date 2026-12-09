@@ -1,4 +1,4 @@
-import { isRecord } from './is_record';
+import { isRecord } from './utils';
 import type { TokenizerSource } from './types';
 
 type RecordLike = Record<string, unknown>;

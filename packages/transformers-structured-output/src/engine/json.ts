@@ -1,4 +1,4 @@
-import { isRecord } from './is_record';
+import { isRecord } from './utils';
 import type { ConstraintState, JSONSchema } from './types';
 
 type Schema = boolean | Record<string, unknown>;

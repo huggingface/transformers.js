@@ -1,4 +1,4 @@
-import { isRecord } from './is_record';
+import { isRecord } from './utils';
 import { compileRegex, compileSearchRegex } from './regex';
 import type { ConstraintState, TokenizerSource } from './types';
 
