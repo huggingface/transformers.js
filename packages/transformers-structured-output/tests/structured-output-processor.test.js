@@ -103,6 +103,12 @@ function isAllowed(scores, tokenId) {
   return Number.isFinite(scores.data[tokenId]);
 }
 
+async function processorWithFreshWarnings(testCase) {
+  // A separate ESM instance isolates the bundle's warning set without reloading its native dependencies.
+  const { StructuredOutputProcessor } = await import(`../dist/index.js?warnings=${encodeURIComponent(testCase)}`);
+  return StructuredOutputProcessor;
+}
+
 describe("explicit thinking opt-out", () => {
   const opener = "<|channel>thought\n";
   const openerId = 257;
@@ -701,7 +707,8 @@ describe("StructuredOutputProcessor", () => {
     ["a positional assertion in the thinking closer", { reasoning_content: { open: "<think>", close_pattern: "</think>$" } }, "positional assertions"],
     ["a nullable thinking closer", { reasoning_content: { open: "<think>", close_pattern: "\\s*" } }, "nullable"],
     ["an empty thinking closer", { reasoning_content: { open: "<think>", close_pattern: "" } }, "nullable"],
-  ])("falls back to the plain constraint for %s", (_, fields, warning) => {
+  ])("falls back to the plain constraint for %s", async (name, fields, warning) => {
+    const Processor = await processorWithFreshWarnings(name);
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const source = {
@@ -711,12 +718,12 @@ describe("StructuredOutputProcessor", () => {
           fields: { ...thinkingTokenizer.response_template.fields, ...fields },
         },
       };
-      const processor = new StructuredOutputProcessor(source, { type: "json_object" });
+      const processor = new Processor(source, { type: "json_object" });
       const scores = logits();
       processor([[0n]], scores);
       expect(isAllowed(scores, "<".charCodeAt(0))).toBe(false);
       expect(isAllowed(scores, "{".charCodeAt(0))).toBe(true);
-      new StructuredOutputProcessor(source, { type: "json_object" });
+      new Processor(source, { type: "json_object" });
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn.mock.calls[0][0]).toContain(warning);
     } finally {
@@ -914,16 +921,17 @@ describe("StructuredOutputProcessor", () => {
       expect(isAllowed(scores, "x".charCodeAt(0))).toBe(false);
     });
 
-    it("Granite 3.3: warns once and falls back for the live reasoning close_pattern", () => {
+    it("Granite 3.3: warns once and falls back for the live reasoning close_pattern", async () => {
+      const Processor = await processorWithFreshWarnings("Granite 3.3");
       const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
       try {
         const source = withTemplate(GRANITE_3_3_RESPONSE_TEMPLATE);
-        const processor = new StructuredOutputProcessor(source, { type: "json_object" });
+        const processor = new Processor(source, { type: "json_object" });
         const scores = logits();
         processor([prompt("<|start_of_role|>assistant [thinking]<|end_of_role|><think>")], scores);
         expect(isAllowed(scores, "x".charCodeAt(0))).toBe(false);
         expect(isAllowed(scores, "{".charCodeAt(0))).toBe(true);
-        new StructuredOutputProcessor(source, { type: "json_object" });
+        new Processor(source, { type: "json_object" });
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn.mock.calls[0][0]).toContain("reasoning_content close_pattern");
       } finally {
