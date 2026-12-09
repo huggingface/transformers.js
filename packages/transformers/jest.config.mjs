@@ -3,6 +3,13 @@
  * https://jestjs.io/docs/configuration
  */
 
+const projectDefaults = {
+  clearMocks: true,
+  coveragePathIgnorePatterns: ["node_modules", "tests"],
+  roots: ["<rootDir>/tests"],
+  transform: {},
+};
+
 /** @type {import('jest').Config} */
 export default {
   // All imported modules in your tests should be mocked automatically
@@ -10,9 +17,6 @@ export default {
 
   // Stop running tests after `n` failures
   // bail: 0,
-
-  // Automatically clear mock calls, instances, contexts and results before every test
-  clearMocks: true,
 
   // Indicates whether the coverage information should be collected while executing the test
   collectCoverage: true,
@@ -22,9 +26,6 @@ export default {
 
   // The directory where Jest should output its coverage files
   coverageDirectory: "coverage",
-
-  // An array of regexp pattern strings used to skip coverage collection
-  coveragePathIgnorePatterns: ["node_modules", "tests"],
 
   // Indicates which provider should be used to instrument code for coverage
   coverageProvider: "v8",
@@ -119,15 +120,14 @@ export default {
   // The root directory that Jest should scan for tests and modules within
   // rootDir: undefined,
 
-  // A list of paths to directories that Jest should use to search for files in
-  roots: ["./tests/"],
-
   projects: [
     {
+      ...projectDefaults,
       displayName: "source",
       testPathIgnorePatterns: ["<rootDir>/tests/artifacts/"],
     },
     {
+      ...projectDefaults,
       displayName: "artifacts",
       testMatch: ["<rootDir>/tests/artifacts/**/*.test.js"],
       globalSetup: "<rootDir>/tests/artifacts/build.mjs",
@@ -180,9 +180,6 @@ export default {
 
   // This option allows use of a custom test runner
   // testRunner: "jest-circus/runner",
-
-  // A map from regular expressions to paths to transformers
-  transform: {},
 
   // An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation
   // transformIgnorePatterns: [
