@@ -698,6 +698,8 @@ describe("Response templates", () => {
 
     it("rejects invalid templates", () => {
       const template = (fields, extra = {}) => ({ defaults: { role: "assistant" }, start_anchor: "<|assistant|>", fields, ...extra });
+      expect(() => parse_response("", template({ content: {} }, { unexpected: true }), { prefix: "" })).toThrow('Unknown keys in response_template: ["unexpected"]');
+      expect(() => parse_response("", template({ content: { unexpected: true } }), { prefix: "" })).toThrow('Field \'content\': unknown keys ["unexpected"]');
       expect(() => parse_response("[hi]", template({ x: { open: "[", close: "]", content: "not-a-real-parser" } }))).toThrow("unknown content parser");
       expect(() => parse_response("hello", template({ content: { content: "text" } }, { version: 2 }))).toThrow("version");
       expect(() => parse_response("hello", template({ a: { content: "text" }, b: { content: "text" } }))).toThrow("At most one field");
@@ -706,6 +708,43 @@ describe("Response templates", () => {
       for (const open_pattern of [null, 123, {}, true]) {
         expect(() => parse_response("<x>hi</x>", template({ x: { open_pattern, close: "</x>" } }))).toThrow("'open_pattern' must be a string");
       }
+    });
+
+    describe("Beam assistant channel headers", () => {
+      const assistant = "<|start|>assistant";
+      const analysis = "<|channel|>analysis<|message|>";
+      const toolHeader = `${assistant} to=get_weather<|channel|>analysis <|constrain|>xml<|message|>`;
+      const template = {
+        defaults: { role: "assistant" },
+        start_anchor_pattern: String.raw`<\|start\|>assistant`,
+        fields: {
+          thinking: { open: analysis, close: [`<|end|>${assistant}`, `<|constrain|>${assistant}`, assistant] },
+          content: { open: "<|channel|>final<|message|>", close: ["<|return|>", "<|end|>", "<|call|>"] },
+          tool_calls: {
+            open_pattern: String.raw` to=(?P<name>[^\s<]+)<\|channel\|>analysis <\|constrain\|>xml<\|message\|>`,
+            close: [`<|end|>${assistant}`, "<|call|>"],
+            repeats: true,
+            content: "xml-inline",
+            content_args: { tag_pattern: String.raw`<rfl:parameter name="(?P<key>[^"]+)">\n(?P<value>.*?)\n(?:</rfl:parameter>|(?=<rfl:parameter name="))`, value_parser: { name: "text", args: { strip: false } } },
+            transform: { type: "function", function: { name: "{name}", arguments: "{content}" } },
+          },
+        },
+      };
+      it("extracts repeated calls from reopened channels and ends an unclosed parameter at the next one", () => {
+        const tools = [{ type: "function", function: { name: "get_weather", parameters: { type: "object", properties: { city: { type: "string" }, days: { type: "integer" } } } } }];
+        const days = '<rfl:parameter name="days">\n3\n</rfl:parameter>';
+        const text = `${analysis}Checking.<|end|>${toolHeader}<rfl:parameter name="city">\nParis\n</rfl:parameter>\n${days}<|end|>${toolHeader}<rfl:parameter name="city">\nNew York\n${days}<|call|>`;
+        expect(parse_response(text, template, { prefix: `<|start|>user<|message|>Weather?<|end|>${assistant}`, tools })).toEqual({
+          role: "assistant",
+          thinking: "Checking.",
+          tool_calls: ["Paris", "New York"].map((city) => ({ type: "function", function: { name: "get_weather", arguments: { city, days: 3 } } })),
+        });
+      });
+      it("starts a new final answer after a tool result in the prompt", () => {
+        const prefix = `${assistant}${analysis}Checking.<|end|>${toolHeader}<rfl:parameter name="city">\nParis\n</rfl:parameter><|call|><|start|>get_weather to=assistant${analysis}sunny<|end|>${assistant}`;
+        const text = `${analysis}The tool says sunny.<|end|>${assistant}<|channel|>final<|message|>Sunny in Paris.<|return|>`;
+        expect(parse_response(text, template, { prefix })).toEqual({ role: "assistant", thinking: "The tool says sunny.", content: "Sunny in Paris." });
+      });
     });
 
     it("literal list open and close", () => {
