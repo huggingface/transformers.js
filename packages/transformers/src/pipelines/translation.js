@@ -26,7 +26,7 @@ import { Tensor } from '../utils/tensor.js';
 /**
  * Translates text from one language to another.
  *
- * **Example:** Greedy translation with a local versorMT-EU10 conversion.
+ * **Example:** Greedy translation with `onnx-community/versorMT-EU10-ONNX`.
  *
  * Use two different language codes from `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, `ro`.
  * Each passage is translated independently. `truncation` controls source truncation;
@@ -36,7 +36,7 @@ import { Tensor } from '../utils/tensor.js';
  *
  * ```javascript
  * import { pipeline } from '@huggingface/transformers';
- * const translate = await pipeline('translation', './models/software-mansion/versorMT-EU10/out', { dtype: 'q4f16' });
+ * const translate = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX', { dtype: 'q4f16' });
  * try {
  *   await translate('Where is the train station?', { src_lang: 'en', tgt_lang: 'pl' });
  *   // [{ translation_text: 'Gdzie jest stacja kolejowa?' }]
@@ -114,6 +114,11 @@ export class TranslationPipeline
             throw new Error(`VersorMT requires distinct src_lang and tgt_lang from: ${config.languages.join(', ')}.`);
         }
         if (padding) throw new Error('VersorMT requires unpadded inputs.');
+        const model =
+            /** @type {import('../models/versormt/modeling_versormt.js').VersorMTForConditionalGeneration} */ (
+                this.model
+            );
+        const generationOptions = model._prepareTranslationOptions(generation);
         const languages = new Tensor('int64', BigInt64Array.from(indices, BigInt), [2]);
         const results = [];
         try {
@@ -128,9 +133,7 @@ export class TranslationPipeline
                     const input_ids = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]);
                     let output;
                     try {
-                        output = /** @type {Tensor} */ (
-                            await this.model.generate({ ...generation, input_ids, languages })
-                        );
+                        output = await model._generateTranslation(input_ids, languages, generationOptions);
                         [translation_text] = this.tokenizer.batch_decode(output, {
                             skip_special_tokens: true,
                             clean_up_tokenization_spaces: false,

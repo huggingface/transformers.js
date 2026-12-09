@@ -163,7 +163,7 @@ export async function constructSessions(pretrained_model_name_or_path, names, op
         results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])),
     );
     if (failure) {
-        await Promise.allSettled(Object.values(sessions).map((session) => session.release()));
+        await Promise.allSettled(Object.values(sessions).map(async (session) => session.release?.()));
         throw failure.reason;
     }
     return sessions;

@@ -731,7 +731,7 @@ const output = await summarizer(text, {
 
 Translates text from one language to another.
 
-**Example:** Greedy translation with a local versorMT-EU10 conversion.
+**Example:** Greedy translation with `onnx-community/versorMT-EU10-ONNX`.
 
 Use two different language codes from `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, `ro`.
 Each passage is translated independently. `truncation` controls source truncation;
@@ -741,7 +741,7 @@ Tested with `fp32`, `q4` and `q4f16` on Node CPU and in Chrome using WASM and We
 
 ```javascript
 import { pipeline } from '@huggingface/transformers';
-const translate = await pipeline('translation', './models/software-mansion/versorMT-EU10/out', { dtype: 'q4f16' });
+const translate = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX', { dtype: 'q4f16' });
 try {
   await translate('Where is the train station?', { src_lang: 'en', tgt_lang: 'pl' });
   // [{ translation_text: 'Gdzie jest stacja kolejowa?' }]

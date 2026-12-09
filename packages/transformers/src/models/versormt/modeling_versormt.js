@@ -8,6 +8,8 @@ import { max } from '../../utils/maths.js';
  * @typedef {{languages: string[], max_length: number, decoder_layers: number, heads: number,
  * d_model: number, special_tokens: {bos: number, eos: number, unk: number},
  * decoding: {no_repeat_ngram: number}} & import('../../configs.js').PretrainedConfig} VersorMTConfig
+ * @typedef {{max_new_tokens?: number, max_length?: number, no_repeat_ngram_size?: number,
+ * num_beams?: number, num_return_sequences?: number, do_sample?: boolean}} VersorMTGenerationOptions
  */
 
 function integerOption(name, value, minimum) {
@@ -20,14 +22,25 @@ function integerOption(name, value, minimum) {
 /** Greedy translation with a language-conditioned encoder and a single stacked decoder cache. */
 export class VersorMTForConditionalGeneration extends PreTrainedModel {
     /**
-     * @param {{input_ids: Tensor, languages: Tensor, max_new_tokens?: number, max_length?: number,
-     * no_repeat_ngram_size?: number, num_beams?: number, num_return_sequences?: number, do_sample?: boolean}} options
+     * VersorMT exposes translation through `generate`, not a single forward pass.
+     * @param {object} _inputs Model inputs.
+     * @returns {Promise<never>}
+     */
+    async forward(_inputs) {
+        throw new Error('VersorMT does not support a standalone forward pass. Use generate({ input_ids, languages }).');
+    }
+
+    /**
+     * @param {{input_ids: Tensor, languages: Tensor} & VersorMTGenerationOptions} options
      * One unpadded source sequence and its source/target language indices.
      * @returns {Promise<Tensor>} Generated IDs, beginning with BOS.
      */
-    async generate({
-        input_ids,
-        languages,
+    async generate({ input_ids, languages, ...options }) {
+        return this._generateTranslation(input_ids, languages, this._prepareTranslationOptions(options));
+    }
+
+    /** @param {VersorMTGenerationOptions} options */
+    _prepareTranslationOptions({
         max_new_tokens,
         max_length,
         no_repeat_ngram_size,
@@ -45,15 +58,30 @@ export class VersorMTForConditionalGeneration extends PreTrainedModel {
             throw new Error(`Unsupported VersorMT generation options: ${Object.keys(other).join(', ')}`);
         }
         const config = /** @type {VersorMTConfig} */ (this.config);
-        const { max_length: capacity, decoder_layers, heads, d_model, special_tokens, decoding } = config;
         const length = Math.min(
-            capacity,
+            config.max_length,
             max_new_tokens == null
-                ? integerOption('max_length', max_length ?? capacity, 1)
+                ? integerOption('max_length', max_length ?? config.max_length, 1)
                 : 1 + integerOption('max_new_tokens', max_new_tokens, 0),
         );
-        const n = integerOption('no_repeat_ngram_size', no_repeat_ngram_size ?? decoding.no_repeat_ngram, 0);
-        const processor = n ? new NoRepeatNGramLogitsProcessor(n) : null;
+        const n = integerOption('no_repeat_ngram_size', no_repeat_ngram_size ?? config.decoding.no_repeat_ngram, 0);
+        return { length, processor: n ? new NoRepeatNGramLogitsProcessor(n) : null };
+    }
+
+    /**
+     * @param {Tensor} input_ids Unpadded source IDs.
+     * @param {Tensor} languages Source and target indices.
+     * @param {{length: number, processor: NoRepeatNGramLogitsProcessor|null}} options Validated decoding options.
+     */
+    async _generateTranslation(input_ids, languages, { length, processor }) {
+        const {
+            max_length: capacity,
+            decoder_layers,
+            heads,
+            d_model,
+            special_tokens,
+            languages: supportedLanguages,
+        } = /** @type {VersorMTConfig} */ (this.config);
         if (
             input_ids?.type !== 'int64' ||
             input_ids.dims.length !== 2 ||
@@ -68,7 +96,7 @@ export class VersorMTForConditionalGeneration extends PreTrainedModel {
             languages.dims.length !== 1 ||
             languages.dims[0] !== 2 ||
             languages.data[0] === languages.data[1] ||
-            Array.from(languages.data, Number).some((i) => i < 0 || i >= config.languages.length)
+            Array.from(languages.data, Number).some((i) => i < 0 || i >= supportedLanguages.length)
         ) {
             throw new Error('VersorMT requires two distinct language indices.');
         }

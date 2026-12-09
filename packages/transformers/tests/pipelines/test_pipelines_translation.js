@@ -18,6 +18,11 @@ export default () => {
     afterEach(() => jest.restoreAllMocks());
     afterAll(() => pipe?.dispose());
 
+    it("directs callable and forward users to generate", async () => {
+      await expect(pipe.model({})).rejects.toThrow(/Use generate/);
+      await expect(pipe.model.forward({})).rejects.toThrow(/Use generate/);
+    });
+
     it("runs each nonempty passage separately, feeding back the same memory and growing FP16 cache", async () => {
       expect(pipe.model).toBeInstanceOf(VersorMTForConditionalGeneration);
       const { encoder, decoder } = pipe.model.sessions;
@@ -60,7 +65,9 @@ export default () => {
       await expect(pipe("word", options)).rejects.toThrow(/src_lang and tgt_lang/);
     });
     it.each([{ num_beams: 4 }, { do_sample: true }, { num_return_sequences: 2 }, { forced_bos_token_id: 1 }])("rejects unsupported generation %o", async (options) => {
-      await expect(pipe("word", { ...pair, ...options })).rejects.toThrow(/VersorMT/);
+      for (const input of ["word", "", []]) {
+        await expect(pipe(input, { ...pair, ...options })).rejects.toThrow(/VersorMT/);
+      }
     });
     it("rejects source overflow when truncation is disabled", async () => {
       await expect(pipe("word ".repeat(513), { ...pair, truncation: false })).rejects.toThrow(/exceeds 512/);
@@ -145,6 +152,20 @@ export default () => {
       expect(release).toHaveBeenCalledTimes(1);
     });
 
+    it("preserves the missing encoder error if releasing the decoder throws synchronously", async () => {
+      const prototype = Object.getPrototypeOf(pipe.model.sessions.decoder);
+      const originalRelease = prototype.release;
+      const release = jest.spyOn(prototype, "release").mockImplementationOnce(() => {
+        throw new Error("release failed");
+      });
+      try {
+        await expect(VersorMTForConditionalGeneration.from_pretrained(fixture, { local_files_only: true, dtype: { encoder: "fp32", decoder: "q4f16" } })).rejects.toThrow(/encoder\.onnx/);
+        expect(release).toHaveBeenCalledTimes(1);
+      } finally {
+        for (const session of release.mock.contexts) await originalRelease.call(session);
+      }
+    });
+
     it.each(["fp32", "q4", "q4f16"])("discovers the conversion's %s graph pair and sidecars", async (dtype) => {
       const config = {
         ...pipe.model.config,
@@ -161,6 +182,19 @@ export default () => {
       expect(await ModelRegistry.get_model_files(fixture, { config, dtype })).toEqual(["config.json", ...graphs]);
     });
   });
+
+  it(
+    "translates English to Polish with the published VersorMT model",
+    async () => {
+      const translate = await pipeline(PIPELINE_ID, "onnx-community/versorMT-EU10-ONNX", { dtype: "q4f16" });
+      try {
+        expect(await translate("Where is the train station?", { src_lang: "en", tgt_lang: "pl" })).toEqual([{ translation_text: "Gdzie jest stacja kolejowa?" }]);
+      } finally {
+        await translate.dispose();
+      }
+    },
+    MAX_TEST_EXECUTION_TIME,
+  );
 
   const localModel = process.env.VERSORMT_MODEL_PATH;
   (localModel ? describe : describe.skip)("VersorMT full-weight translation", () => {
@@ -181,8 +215,16 @@ export default () => {
             ["Καλημέρα!", "el", "fr", "Bonjour !", [1, 62695, 1238, 2]],
             ["We left home early this morning because we wanted to catch the first train to the city.", "en", "fr", "Nous sommes partis de chez nous tôt ce matin parce que nous voulions attraper le premier train pour la ville.", [1, 1863, 7101, 37048, 5, 3412, 612, 27806, 162, 19162, 7184, 19, 612, 7394, 31716, 6, 266, 25167, 64, 37, 1401, 6140, 157, 10, 1963, 4, 2]],
           ]) {
-            expect(await translate(text, { src_lang, tgt_lang })).toEqual([{ translation_text }]);
-            expect(ids).toEqual(expectedIds);
+            const references = [{ translation_text, ids: expectedIds }];
+            if (dtype === "q4f16" && tgt_lang === "fr" && src_lang === "en") {
+              // Same weights, Linux arm64 ORT CPU: raw greedy decoding chooses "prendre" instead of "attraper".
+              references.push({
+                translation_text: "Nous sommes partis de chez nous tôt ce matin parce que nous voulions prendre le premier train pour la ville.",
+                ids: [1, 1863, 7101, 37048, 5, 3412, 612, 27806, 162, 19162, 7184, 19, 612, 7394, 31716, 6, 4225, 37, 1401, 6140, 157, 10, 1963, 4, 2],
+              });
+            }
+            const [result] = await translate(text, { src_lang, tgt_lang });
+            expect(references).toContainEqual({ ...result, ids });
           }
         } finally {
           decode.mockRestore();
