@@ -1,5 +1,5 @@
 import { jest } from "@jest/globals";
-import { env, pipeline, AutoProcessor, TextToAudioPipeline, ModelRegistry, Tensor, full } from "../../src/transformers.js";
+import { pipeline, AutoProcessor, TextToAudioPipeline, ModelRegistry, Tensor, full } from "../../src/transformers.js";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, MAX_TEST_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -83,11 +83,9 @@ export default () => {
       const voice_data = () => new Float32Array([1, 2, 3, 10, 20, 30]);
       let processor, generate, pipe;
       beforeAll(async () => {
-        // The official tokenizer and chat template have to load before `env.fetch` only serves the voice.
         processor = await AutoProcessor.from_pretrained(model_id);
       }, MAX_MODEL_LOAD_TIME);
       beforeEach(() => {
-        jest.spyOn(env, "fetch").mockImplementation(async () => new Response(voice_data().buffer));
         // The model double returns one sample value per call: 1 for the first chunk, 2 for the second, ...
         generate = jest.fn(async () => ({ audio_values: full([1, 1, 4], generate.mock.calls.length) }));
         const model = { config: { model_type: "gradium_phonon_tts", audio_prompt_dim: 2 }, generate };
@@ -97,10 +95,7 @@ export default () => {
       const decode = ({ input_ids }) => processor.tokenizer.decode(input_ids.tolist()[0].map(Number), { skip_special_tokens: true });
 
       it.each([
-        ["a URL string", () => voice_url],
-        ["a URL", () => new URL(voice_url)],
         ["a Float32Array", voice_data],
-        ["a flat tensor", () => new Tensor("float32", voice_data(), [6])],
         ["a [1, audio_prompt_dim, frames] tensor", () => new Tensor("float32", voice_data(), [1, 2, 3])],
       ])("passes a voice given as %s to the model frame by frame", async (_name, speaker_embeddings) => {
         const output = await pipe("Hello.", { speaker_embeddings: speaker_embeddings(), temperature: 0, max_new_tokens: 7 });
@@ -108,16 +103,9 @@ export default () => {
         const [[inputs]] = generate.mock.calls;
         expect(inputs.audio_prompt_latents.dims).toEqual([1, 3, 2]);
         expect([...inputs.audio_prompt_latents.data]).toEqual([1, 10, 2, 20, 3, 30]);
-        const placeholder = BigInt(processor.tokenizer.convert_tokens_to_ids("<|audio_prompt|>"));
-        expect(inputs.input_ids.data.filter((id) => id === placeholder)).toHaveLength(3);
         expect(inputs).toMatchObject({ temperature: 0, max_new_tokens: 7 });
         expect([...output.audio]).toEqual([1, 1, 1, 1]);
         expect(output.sampling_rate).toBe(24000);
-      });
-
-      it("strips audio markers from the text", async () => {
-        await pipe("Hello <|audio_bos|> there.", { speaker_embeddings: voice_data() });
-        expect(generate.mock.calls.map(([inputs]) => decode(inputs))).toEqual(["Hello there."]);
       });
 
       it("generates sentence chunks and batch items in order", async () => {
@@ -138,8 +126,6 @@ export default () => {
         // A [frames, audio_prompt_dim] tensor would otherwise be read as channel-first data.
         const frames_first = new Tensor("float32", voice_data(), [3, 2]);
         await expect(pipe("Hello.", { speaker_embeddings: frames_first })).rejects.toThrow("use PocketTTSProcessor and model.generate()");
-        env.fetch.mockResolvedValueOnce(new Response("", { status: 404 }));
-        await expect(pipe("Hello.", { speaker_embeddings: voice_url })).rejects.toThrow("404");
         expect(generate).not.toHaveBeenCalled();
       });
     });

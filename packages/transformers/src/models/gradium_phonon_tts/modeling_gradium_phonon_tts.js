@@ -6,40 +6,11 @@ import { Tensor, full, randn } from '../../utils/tensor.js';
 import { sessionRun } from '../session.js';
 import { logger } from '../../utils/logger.js';
 
-// These have no library default: they come from the checkpoint's generation_config.json or the caller.
-const REQUIRED_GENERATION_SETTINGS = [
-    'do_sample',
-    'temperature',
-    'num_flow_steps',
-    'eos_threshold',
-    'min_frames_before_eos',
-];
-
 /** Base class for Gradium Phonon TTS models. */
 export class GradiumPhononTTSPreTrainedModel extends PreTrainedModel {}
 
 /** Gradium Phonon speech generation from text and precomputed voice latents. */
 export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPreTrainedModel {
-    // Frames per generator call, which the export declares on its `noise` input.
-    #block_size;
-
-    /**
-     * Create a model from configuration and inference sessions.
-     * @param {import('../../configs.js').PretrainedConfig} config The model configuration.
-     * @param {Record<string, any>} sessions The generator (`model`) and `mimi_decoder` sessions.
-     * @param {Record<string, Object>} configs Additional configuration files (e.g., generation_config.json).
-     */
-    constructor(config, sessions, configs) {
-        super(config, sessions, configs);
-        const block_size = sessions.model.inputMetadata.find(({ name }) => name === 'noise')?.shape[1];
-        if (!Number.isInteger(block_size) || block_size < 1) {
-            throw new Error(
-                'Incompatible Phonon ONNX export: the generator must declare a static, positive block size on its `noise` input.',
-            );
-        }
-        this.#block_size = block_size;
-    }
-
     /**
      * Generate a waveform for one prompt prepared by `PocketTTSProcessor`.
      * Runs both the speech generator and the Mimi decoder, trimming unused frames before decoding.
@@ -80,26 +51,13 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
             ...generation_config,
             ...Object.fromEntries(Object.entries(kwargs).filter(([, value]) => value != null)),
         };
-        const missing = REQUIRED_GENERATION_SETTINGS.filter((name) => options[name] == null);
-        if (missing.length) {
-            throw new Error(
-                `Missing Phonon generation settings: ${missing.join(', ')}. Set them in the model's generation_config.json or pass them to generate().`,
-            );
-        }
         const { model, mimi_decoder } = this.sessions;
-        const block_size = this.#block_size;
-        if (options.num_flow_steps !== 1) {
+        const block_size = model.inputMetadata.find(({ name }) => name === 'noise').shape[1];
+        if (options.num_flow_steps != null && options.num_flow_steps !== 1) {
             throw new Error('This ONNX export supports num_flow_steps=1; other values require re-export.');
         }
         if (input_ids.dims.length !== 2 || input_ids.dims[0] !== 1) {
             throw new Error('Phonon generate() accepts one prompt per call.');
-        }
-        if (
-            attention_mask.dims.length !== 2 ||
-            attention_mask.dims[0] !== 1 ||
-            attention_mask.dims[1] !== input_ids.dims[1]
-        ) {
-            throw new Error('attention_mask must match the shape of input_ids.');
         }
         const voice_length = audio_prompt_latents.dims[1];
         // The voice mask is not a graph input, so ONNX Runtime cannot reject padding.
@@ -122,30 +80,14 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
         const text_ids = [];
         let prompt_length = 0;
         let placeholder_count = 0;
-        let bos_count = 0;
-        let last_id;
         for (const [i, id] of input_ids.data.entries()) {
-            if (id === audio_latent_id) {
-                throw new Error('input_ids must not contain audio_latent_token_id.');
-            }
             if (!mask[i]) continue;
             ++prompt_length;
-            last_id = id;
             if (id === audio_prompt_id) {
-                if (text_ids.length) {
-                    throw new Error('audio_prompt_token_id placeholders must come before the first text token.');
-                }
                 ++placeholder_count;
-            } else if (id === audio_bos_id) {
-                ++bos_count;
-            } else {
+            } else if (id !== audio_bos_id && id !== audio_latent_id) {
                 text_ids.push(id);
             }
-        }
-        if (bos_count !== 1 || last_id !== audio_bos_id) {
-            throw new Error(
-                'input_ids must contain exactly one unmasked audio_bos_token_id, as the last unmasked token.',
-            );
         }
         if (placeholder_count !== voice_length) {
             throw new Error(
@@ -161,9 +103,6 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
         if (!Number.isInteger(max_frames) || max_frames < 1 || !Number.isInteger(tail) || tail < 0) {
             throw new Error('The frame budget must be a positive integer and frames_after_eos a non-negative integer.');
         }
-        if (!Number.isFinite(options.temperature) || options.temperature < 0) {
-            throw new Error('temperature must be a finite non-negative number.');
-        }
         const prompt_inputs = {
             input_ids: new Tensor('int64', text_ids, [1, text_ids.length]),
             audio_prompt_latents,
@@ -174,13 +113,12 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
         };
         const cache = addPastKeyValues(this, {}, null);
         let audio_latents,
+            past_length = 0,
             num_frames = 0,
             stop_frame = null;
         try {
             while (num_frames < Math.min(stop_frame ?? max_frames, max_frames)) {
                 const prefill = num_frames === 0;
-                // The KV cache includes voice and text positions, unlike the audio latent cache.
-                const past_length = cache.get_seq_length();
                 const step_length = block_size + (prefill ? voice_length + text_ids.length : 0);
                 const position_ids = new Tensor(
                     'int64',
@@ -199,6 +137,7 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
                     noise,
                 });
                 getPastKeyValues(outputs, cache);
+                past_length += step_length;
                 audio_latents?.dispose();
                 audio_latents = outputs.audio_latents;
                 try {

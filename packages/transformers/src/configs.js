@@ -355,7 +355,6 @@ export function getCacheNames(config, options) {
     const names = new Set();
 
     if (config.model_type === 'gradium_phonon_tts') {
-        if (options?.session_name === 'mimi_decoder') return names;
         const flow_names = getKeyValueNames(config, { prefix: pkv_prefix });
         flow_names.add(`${pkv_prefix}.audio_latents`);
         if (pkv_prefix === 'present') flow_names.add('audio_latents');
