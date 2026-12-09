@@ -975,16 +975,10 @@ describe("StructuredOutputProcessor", () => {
 
   it("does not let special tokens into the payload through a pattern content opener", () => {
     const source = {
+      ...withTemplateFields(thinkingTokenizer, { content: { open_pattern: "<final>\\s*", close: "</final>", content: "text" } }),
       tokens: [...tokenizer.tokens.slice(0, EOS_TOKEN_ID), new TextEncoder().encode("<x>"), []],
       eos_token_id: 257,
       special_token_ids: [256, 257],
-      response_template: {
-        start_anchor: "<assistant>",
-        fields: {
-          reasoning_content: { open: "<think>", close: "</think>", content: "text" },
-          content: { open_pattern: "<final>\\s*", close: "</final>", content: "text" },
-        },
-      },
     };
     const processor = new StructuredOutputProcessor(source, { type: "regex", regex: "<x>ok" });
     const scores = logits(source.tokens.length);
