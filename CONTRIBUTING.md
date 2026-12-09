@@ -106,6 +106,9 @@ We use [Jest](https://jestjs.io/). The tests live in `packages/transformers/test
 # All tests
 pnpm test
 
+# Rebuild the Transformers.js package and check its browser bundles and TypeScript declarations
+pnpm test:artifacts
+
 # A single test file
 cd packages/transformers
 pnpm test -- ./tests/models.test.js
@@ -113,6 +116,8 @@ pnpm test -- ./tests/models.test.js
 # Tests matching a name
 pnpm --filter @huggingface/transformers test -t "LlamaForCausalLM"
 ```
+
+The `artifacts` Jest project runs the package build (including declaration generation) before its tests, even when you select a single artifact test by path. To run only implementation tests, use `pnpm --filter @huggingface/transformers test --selectProjects source`; these tests do not trigger the artifact build.
 
 ### Formatting
 
