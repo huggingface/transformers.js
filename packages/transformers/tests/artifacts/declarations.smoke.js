@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { fileURLToPath } from "node:url";
 import { TS_OPTIONS, checkTypeFixture } from "../types/compiler.js";
 
 /**
@@ -6,7 +7,7 @@ import { TS_OPTIONS, checkTypeFixture } from "../types/compiler.js";
  * Uses a virtual file path under tests/types/ so relative imports resolve correctly.
  */
 function getDiagnosticsFromSource(source) {
-  const virtualPath = "tests/types/__virtual.ts";
+  const virtualPath = fileURLToPath(new URL("../types/__virtual.ts", import.meta.url));
   const defaultHost = ts.createCompilerHost(TS_OPTIONS);
   const host = {
     ...defaultHost,

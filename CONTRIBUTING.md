@@ -103,7 +103,7 @@ This workflow allows for rapid iteration and testing during development.
 We use [Jest](https://jestjs.io/). The tests live in `packages/transformers/tests`.
 
 ```bash
-# All tests
+# Workspace unit tests
 pnpm test
 
 # Rebuild the Transformers.js package and check its Node and browser bundles and TypeScript declarations
@@ -114,10 +114,10 @@ cd packages/transformers
 pnpm test -- ./tests/models.test.js
 
 # Tests matching a name
-pnpm --filter @huggingface/transformers test --selectProjects source -t "LlamaForCausalLM"
+pnpm --filter @huggingface/transformers test -t "LlamaForCausalLM"
 ```
 
-The `artifacts` Jest project runs the package build (including declaration generation) before its tests, even when you select a single artifact test by path. To run only implementation tests, use `pnpm --filter @huggingface/transformers test --selectProjects source`; these tests do not trigger the artifact build.
+`pnpm test:artifacts` builds Transformers.js and generates its declarations before running the `*.smoke.js` suites. The Node bundle smoke test downloads a small model if it isn't cached. Ordinary Jest runs don't select these suites or rebuild Transformers.js, so you can run a focused test alongside `pnpm dev`.
 
 ### Formatting
 
@@ -202,5 +202,5 @@ model.push_to_hub("hf-internal-testing/tiny-random-MyModelForCausalLM")
 Run only your model's tests with:
 
 ```bash
-pnpm --filter @huggingface/transformers test --selectProjects source -t "MyModelForCausalLM"
+pnpm --filter @huggingface/transformers test -t "MyModelForCausalLM"
 ```

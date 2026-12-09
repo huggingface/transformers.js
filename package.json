@@ -8,7 +8,7 @@
   "scripts": {
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "test:artifacts": "pnpm --filter @huggingface/transformers test --selectProjects artifacts",
+    "test:artifacts": "pnpm --filter @huggingface/transformers build && pnpm --filter @huggingface/transformers test:built",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "dev": "node scripts/dev.mjs"
