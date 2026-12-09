@@ -52,12 +52,25 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
             ...Object.fromEntries(Object.entries(kwargs).filter(([, value]) => value != null)),
         };
         const { model, mimi_decoder } = this.sessions;
-        const block_size = model.inputMetadata.find(({ name }) => name === 'noise').shape[1];
+        const block_size = model.inputMetadata.find(({ name }) => name === 'noise')?.shape[1];
+        if (!Number.isInteger(block_size) || block_size < 1) {
+            throw new Error('The Phonon noise input must declare a positive integer block size.');
+        }
         if (options.num_flow_steps != null && options.num_flow_steps !== 1) {
             throw new Error('This ONNX export supports num_flow_steps=1; other values require re-export.');
         }
         if (input_ids.dims.length !== 2 || input_ids.dims[0] !== 1) {
             throw new Error('Phonon generate() accepts one prompt per call.');
+        }
+        if (attention_mask.dims.length !== 2 || input_ids.dims.some((dim, i) => attention_mask.dims[i] !== dim)) {
+            throw new Error('attention_mask must have the same shape as input_ids.');
+        }
+        const { do_sample, temperature, eos_threshold, min_frames_before_eos } = options;
+        if (do_sample && (!Number.isFinite(temperature) || temperature < 0)) {
+            throw new Error('Sampling requires a finite, non-negative temperature.');
+        }
+        if (!Number.isFinite(eos_threshold) || !Number.isInteger(min_frames_before_eos) || min_frames_before_eos < 0) {
+            throw new Error('Set a finite eos_threshold and a non-negative integer min_frames_before_eos.');
         }
         const voice_length = audio_prompt_latents.dims[1];
         // The voice mask is not a graph input, so ONNX Runtime cannot reject padding.
@@ -80,15 +93,23 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
         const text_ids = [];
         let prompt_length = 0;
         let placeholder_count = 0;
+        let saw_bos = false;
         for (const [i, id] of input_ids.data.entries()) {
             if (!mask[i]) continue;
             ++prompt_length;
-            if (id === audio_prompt_id) {
+            if (saw_bos) {
+                throw new Error('The audio BOS must be the final unmasked token.');
+            } else if (id === audio_bos_id) {
+                saw_bos = true;
+            } else if (id === audio_prompt_id && !text_ids.length) {
                 ++placeholder_count;
-            } else if (id !== audio_bos_id && id !== audio_latent_id) {
+            } else if (id === audio_prompt_id || id === audio_latent_id) {
+                throw new Error('Unexpected audio marker in prompt text.');
+            } else {
                 text_ids.push(id);
             }
         }
+        if (!saw_bos) throw new Error('The prompt must end with an audio BOS.');
         if (placeholder_count !== voice_length) {
             throw new Error(
                 'The number of unmasked audio_prompt_token_id placeholders must match the voice frame count.',
@@ -126,8 +147,8 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
                     [1, step_length],
                 );
                 const noise =
-                    options.do_sample && options.temperature > 0
-                        ? randn([1, block_size, config.latent_dim]).mul_(Math.sqrt(options.temperature))
+                    do_sample && temperature > 0
+                        ? randn([1, block_size, config.latent_dim]).mul_(Math.sqrt(temperature))
                         : full([1, block_size, config.latent_dim], 0);
                 const outputs = await sessionRun(model, {
                     ...(prefill ? prompt_inputs : empty_inputs),
@@ -143,8 +164,7 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
                 try {
                     if (stop_frame === null) {
                         const eos = outputs.eos_logits.data.findIndex(
-                            (value, i) =>
-                                num_frames + i >= options.min_frames_before_eos && value > options.eos_threshold,
+                            (value, i) => num_frames + i >= min_frames_before_eos && value > eos_threshold,
                         );
                         if (eos !== -1) stop_frame = num_frames + eos + tail + 1;
                     }

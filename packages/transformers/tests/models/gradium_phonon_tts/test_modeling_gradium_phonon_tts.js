@@ -149,6 +149,15 @@ export default () => {
 
       it.each([
         ["a batch of prompts", { input_ids: ids([42, BOS, 43, BOS], [2, 2]) }, "accepts one prompt per call"],
+        ["a short mask", { attention_mask: ids([1]) }, "same shape as input_ids"],
+        ["a missing BOS", { input_ids: ids([PLACEHOLDER, 42]) }, "end with an audio BOS"],
+        ["a non-final BOS", { input_ids: ids([PLACEHOLDER, BOS, 42]) }, "final unmasked token"],
+        ["a misplaced placeholder", { input_ids: ids([42, PLACEHOLDER, BOS]) }, "Unexpected audio marker"],
+        ["an audio latent", { input_ids: ids([PLACEHOLDER, LATENT, BOS]) }, "Unexpected audio marker"],
+        ["negative variance", { temperature: -1 }, "non-negative temperature"],
+        ["infinite variance", { temperature: Infinity }, "finite, non-negative temperature"],
+        ["a missing EOS threshold", { generation_config: { eos_threshold: undefined } }, "finite eos_threshold"],
+        ["a missing minimum frame count", { generation_config: { min_frames_before_eos: undefined } }, "integer min_frames_before_eos"],
         ["a placeholder count that differs from the voice", { input_ids: ids([PLACEHOLDER, PLACEHOLDER, 42, BOS]) }, "voice frame count"],
         ["a padded voice", { audio_prompt_latents_mask: ids([0]) }, "unpadded voice prompt"],
         ["an empty frame budget", { max_new_tokens: 0 }, "frame budget must be a positive integer"],
@@ -156,6 +165,12 @@ export default () => {
       ])("rejects %s before inference", async (_name, options, message) => {
         const { model, generator } = create_model();
         await expect(model.generate({ input_ids: ids([PLACEHOLDER, 42, BOS]), audio_prompt_latents: voice(), ...options })).rejects.toThrow(message);
+        expect(generator.run).not.toHaveBeenCalled();
+      });
+
+      it.each([0, "frames"])("rejects a non-static or non-positive block size (%s) before inference", async (block_size) => {
+        const { model, generator } = create_model({ block_size });
+        await expect(model.generate({ input_ids: ids([42, BOS]) })).rejects.toThrow("positive integer block size");
         expect(generator.run).not.toHaveBeenCalled();
       });
     });
