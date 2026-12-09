@@ -64,6 +64,30 @@ describe("constructSessions", () => {
     expect(error.message).toBe('Not enough memory to load the "encoder_model" model (dtype "fp32") on the configured device "cpu". ' + SUGGESTION + `Original error: ${BAD_ALLOC}`);
   });
 
+  it("gives the size of a small model in MB", async () => {
+    model_file = buffer_of(4e6);
+    create.mockRejectedValueOnce(new Error(BAD_ALLOC));
+
+    const error = await load().catch((e) => e);
+    expect(error.message).toBe('Not enough memory to load the "encoder_model" model (dtype "fp32", 4.0 MB) on the configured device "cpu". ' + SUGGESTION + `Original error: ${BAD_ALLOC}`);
+  });
+
+  it("gives the size from before the runtime transferred the buffers to a worker", async () => {
+    model_file = new Uint8Array(1e7);
+    external_data = [{ path: "encoder_model.onnx_data", data: new Uint8Array(2e7) }];
+    create.mockImplementationOnce(async (buffer, options) => {
+      // Like the WASM proxy, which transfers the buffers before the runtime fails.
+      const buffers = [buffer.buffer, ...options.externalData.map((file) => file.data.buffer)];
+      structuredClone(buffers, { transfer: buffers });
+      throw new Error(BAD_ALLOC);
+    });
+
+    const error = await load().catch((e) => e);
+    expect(model_file.byteLength).toBe(0);
+    expect(external_data[0].data.byteLength).toBe(0);
+    expect(error.message).toBe('Not enough memory to load the "encoder_model" model (dtype "fp32", 30.0 MB including external data) on the configured device "cpu". ' + SUGGESTION + `Original error: ${BAD_ALLOC}`);
+  });
+
   it("does not suggest the dtype that failed", async () => {
     create.mockRejectedValueOnce(new Error(BAD_ALLOC));
 

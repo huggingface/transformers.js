@@ -132,27 +132,37 @@ async function getSession(
 }
 
 /**
+ * Returns the size of a model as text for an error message, or an empty string if the size
+ * is not known for the model file and all of its external data files.
+ * @param {Uint8Array|string} buffer_or_path The model buffer or path.
+ * @param {Array<string|{path: string, data: any}>} external_data The external data files of the model.
+ * @returns {string} The size, for example `, 1.66 GB including external data`.
+ * @private
+ */
+function modelSize(buffer_or_path, external_data) {
+    const files = [buffer_or_path, ...external_data.map((file) => (typeof file === 'string' ? file : file.data))];
+    if (!files.every((file) => file instanceof Uint8Array)) {
+        return '';
+    }
+    const bytes = files.reduce((sum, file) => sum + file.byteLength, 0);
+    const size = bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : `${(bytes / 1e6).toFixed(1)} MB`;
+    return `, ${size}${external_data.length > 0 ? ' including external data' : ''}`;
+}
+
+/**
  * If creating a session failed because the runtime ran out of memory, returns an error
  * that says which model file was being loaded and suggests a smaller export.
  * @param {any} error The error thrown while creating the session.
  * @param {string} fileName The name of the model file.
  * @param {{dtype: string, device: string}} session_config The dtype and device of the session.
- * @param {Uint8Array|string} buffer_or_path The model buffer or path.
- * @param {Array<string|{path: string, data: any}>} external_data The external data files of the model.
+ * @param {string} size The size of the model (see `modelSize`).
  * @returns {Error|null} The new error, or `null` if `error` is not an out-of-memory error.
  * @private
  */
-function outOfMemoryError(error, fileName, { dtype, device }, buffer_or_path, external_data) {
+function outOfMemoryError(error, fileName, { dtype, device }, size) {
     const message = String(error?.message ?? error);
     if (!/bad_alloc|failed to allocate/i.test(message)) {
         return null;
-    }
-    // The size is only given if it is known for the model file and all of its external data files.
-    const files = [buffer_or_path, ...external_data.map((file) => (typeof file === 'string' ? file : file.data))];
-    let size = '';
-    if (files.every((file) => file instanceof Uint8Array)) {
-        const bytes = files.reduce((sum, file) => sum + file.byteLength, 0);
-        size = `, ${(bytes / 1e9).toFixed(2)} GB${external_data.length > 0 ? ' including external data' : ''}`;
     }
     return new Error(
         `Not enough memory to load the "${fileName}" model (dtype "${dtype}"${size}) on the configured device "${device}". ` +
@@ -185,11 +195,14 @@ export async function constructSessions(pretrained_model_name_or_path, names, op
                     cache_config,
                     name,
                 );
+                // The size is read before the session is created, since the runtime can transfer
+                // the buffers to a worker, which leaves them empty here.
+                const size = modelSize(buffer_or_path, external_data);
                 let session;
                 try {
                     session = await createInferenceSession(buffer_or_path, session_options, session_config);
                 } catch (error) {
-                    throw outOfMemoryError(error, names[name], session_config, buffer_or_path, external_data) ?? error;
+                    throw outOfMemoryError(error, names[name], session_config, size) ?? error;
                 }
                 return [name, session];
             }),
