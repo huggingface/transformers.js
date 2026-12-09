@@ -4,8 +4,9 @@ import { compile_pattern, search } from "../../src/utils/chat_parsing/regex.js";
 import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 
-// Portable input/output fixtures for the same strict grammar in Python and JavaScript.
+// Verbatim transformers fixture: tests/fixtures/chat_parsing/python_call_list.json at 59f21e46.
 const pythonCallListFixtures = JSON.parse(await readFile(new URL("../fixtures/python_call_list.json", import.meta.url), "utf8"));
+const jsCallListFixtures = JSON.parse(await readFile(new URL("../fixtures/python_call_list_js.json", import.meta.url), "utf8"));
 
 const parse_content = (text, name, args) => CONTENT_PARSERS[name](text, args);
 
@@ -511,13 +512,13 @@ describe("Response templates", () => {
       expect(parse_response("It is sunny.<|end_of_text|>", granite33_template, { prefix: "" })).toEqual({ role: "assistant", content: "It is sunny." });
     });
 
-    it.each(pythonCallListFixtures.accepted)("accepts strict python-call-list fixture: $input", ({ input, expected }) => {
+    it.each([...pythonCallListFixtures.accepted, ...jsCallListFixtures.accepted])("accepts strict python-call-list fixture: $input", ({ input, output }) => {
       // Compare numbers by value across languages, including JS's serialization of negative zero.
       const normalize = (value) => JSON.parse(JSON.stringify(value));
-      expect(normalize(parse_content(input, "python-call-list", {}))).toEqual(normalize(expected));
+      expect(normalize(parse_content(input, "python-call-list", {}))).toEqual(normalize(output));
     });
 
-    it.each(pythonCallListFixtures.rejected)("rejects strict python-call-list fixture: $input", ({ input, error }) => {
+    it.each([...pythonCallListFixtures.rejected, ...jsCallListFixtures.rejected])("rejects strict python-call-list fixture: $input", ({ input, error }) => {
       expect(() => parse_content(input, "python-call-list", {})).toThrow(error ?? "python-call-list");
     });
 
