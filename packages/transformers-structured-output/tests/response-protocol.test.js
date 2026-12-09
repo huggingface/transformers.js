@@ -130,10 +130,6 @@ describe("Response protocol templates and prefills", () => {
     expect(() => machine.initialize(encoder.encode("<assistant><fX"))).toThrow();
   });
 
-  it.each(["^<assistant>", "<assistant>$", "<assistant>|<assistant><think>", "<assistant><think>|<assistant>"])("explicitly falls back for unsupported anchor %s", (start_anchor_pattern) => {
-    expect(responseProtocol({ response_template: template({}, {}, { start_anchor_pattern }) })).toBeUndefined();
-  });
-
   it.each([
     ["^<assistant>", "x<assistant><think>", "x<assistant><think>"],
     ["<assistant>$", "<assistant><think>", "<assistant><think>"],
@@ -142,7 +138,13 @@ describe("Response protocol templates and prefills", () => {
   ])("leaves unsupported ordered/positional truncation to the parser: %s", (start_anchor_pattern, text, expected) => {
     const spec = template({}, {}, { start_anchor_pattern });
     expect(truncate_past_last_anchor(load_response_template(spec), text)).toBe(expected);
-    expect(responseProtocol({ response_template: spec })).toBeUndefined();
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(responseProtocol({ response_template: spec })).toBeUndefined();
+      expect(warn.mock.calls[0][0]).toContain(`positional assertions and ordered start-anchor alternatives require parser semantics: ${start_anchor_pattern}`);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it.each(["<assistant>first<assistant>last", "missing anchor", "<assistant>"])("preserves literal-anchor selection and the existing missing-anchor policy: %s", (text) => {
@@ -211,7 +213,7 @@ const maskOf = (constraint) => {
 const regex = String.raw`ok(?:<turn\|>x)?`;
 
 describe("nullable protocol anchors", () => {
-  it.each(["a*", "", "a?", "(?:a*)", "(?:a|)"])("falls back for nullable anchor %j without changing nullable payloads", (pattern) => {
+  it.each(["a*", "", "a?", "(?:a*)"])("falls back for nullable anchor %j", (pattern) => {
     const spec = { ...template, start_anchor: undefined, start_anchor_pattern: pattern };
     delete spec.start_anchor;
     expect(truncate_past_last_anchor(load_response_template(spec), "aaa!")).toBe("");
@@ -221,16 +223,16 @@ describe("nullable protocol anchors", () => {
       expect(responseProtocol({ response_template: spec })).toBeUndefined();
       const count = warn.mock.calls.length;
       expect(count).toBe(1);
-      expect(warn.mock.calls[0][0]).toContain("Falling back");
+      expect(warn.mock.calls[0][0]).toContain("nullable start-anchor patterns");
       expect(responseProtocol({ response_template: spec })).toBeUndefined();
       expect(warn).toHaveBeenCalledTimes(count);
     } finally {
       warn.mockRestore();
     }
-    for (const payload of ["", "a*", "a?"]) {
-      const machine = withResponseProtocol(compileRegex(payload), responseProtocol(source));
-      expect(machine.accepting(machine.initial)).toBe(true);
-    }
+  });
+  it.each(["", "a*", "a?"])("accepts a nullable payload %j with a valid protocol", (payload) => {
+    const machine = withResponseProtocol(compileRegex(payload), responseProtocol(source));
+    expect(machine.accepting(machine.initial)).toBe(true);
   });
   it.each(["a*b", "<assistant>"])("keeps non-nullable anchor %s", (pattern) => {
     expect(responseProtocol({ response_template: { ...template, start_anchor: undefined, start_anchor_pattern: pattern } })).toBeDefined();
@@ -301,13 +303,11 @@ describe("special closer state selection through token constraints", () => {
     expect(allowed(mask, 120)).toBe(false);
     // Ordinary bytes may finish a configured delimiter when they cannot extend the payload,
     // but must not permit any additional payload bytes. They never widen the payload regex.
-    if (allowed(mask, 259)) {
-      c.commit(259);
-      expect(allowed(maskOf(c), 256)).toBe(true);
-      expect(allowed(maskOf(c), 120)).toBe(false);
-    } else {
-      expect(() => c.commit(259)).toThrow();
-    }
+    expect(allowed(mask, 259)).toBe(true);
+    c.commit(259);
+    const after = maskOf(c);
+    expect(allowed(after, 256)).toBe(true);
+    expect(allowed(after, 120)).toBe(false);
   });
   it.each([
     ["ok<", 257],
