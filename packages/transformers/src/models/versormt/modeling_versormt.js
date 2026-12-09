@@ -83,6 +83,7 @@ export class VersorMTForConditionalGeneration extends PreTrainedModel {
             }
         }
         const history = [BigInt(special_tokens.bos)];
+        if (length === 1) return new Tensor('int64', BigInt64Array.from(history), [1, 1]);
         const { memory } = await sessionRun(encoder, { input_ids, languages });
         let past;
         const token = new Tensor('int64', BigInt64Array.from(history), [1, 1]);

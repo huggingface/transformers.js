@@ -66,14 +66,69 @@ export default () => {
       await expect(pipe("word ".repeat(513), { ...pair, truncation: false })).rejects.toThrow(/exceeds 512/);
     });
 
+    it.each([{ max_new_tokens: 0, max_length: 9 }, { max_length: 1 }])("returns BOS without running either graph for %o", async (options) => {
+      const encode = jest.spyOn(pipe.model.sessions.encoder, "run");
+      const decode = jest.spyOn(pipe.model.sessions.decoder, "run");
+      const input_ids = new Tensor("int64", [3n], [1, 1]);
+      const languages = new Tensor("int64", [2n, 7n], [2]);
+      try {
+        const output = await pipe.model.generate({ input_ids, languages, ...options });
+        expect(output.tolist()).toEqual([[1n]]);
+        output.dispose();
+        expect(encode).not.toHaveBeenCalled();
+        expect(decode).not.toHaveBeenCalled();
+      } finally {
+        input_ids.dispose();
+        languages.dispose();
+      }
+    });
+
+    it.each(["EOS", "no valid token"])("releases the final cache and logits on %s", async (ending) => {
+      const decoder = pipe.model.sessions.decoder;
+      const run = decoder.run.bind(decoder);
+      let outputs;
+      const spy = jest.spyOn(decoder, "run").mockImplementationOnce(async (feeds) => {
+        outputs = await run(feeds);
+        const scores = outputs.logits.data;
+        scores.fill(scores instanceof Uint16Array ? 0xfc00 : -Infinity);
+        if (ending === "EOS") scores[2] = 0;
+        return outputs;
+      });
+      if (ending === "EOS") {
+        expect(await pipe("word", pair)).toEqual([{ translation_text: "" }]);
+      } else {
+        await expect(pipe("word", pair)).rejects.toThrow(/No valid VersorMT continuation/);
+      }
+      expect(spy).toHaveBeenCalledTimes(1);
+      for (const tensor of [...Object.values(outputs), ...Object.values(spy.mock.calls[0][0])]) expect(() => tensor.data).toThrow();
+    });
+
+    it("keeps simultaneous requests' cache lengths and stopping conditions independent", async () => {
+      const decoder = pipe.model.sessions.decoder;
+      const run = decoder.run.bind(decoder);
+      const lengths = new Map();
+      jest.spyOn(decoder, "run").mockImplementation((feeds) => {
+        if (!lengths.has(feeds.memory)) lengths.set(feeds.memory, []);
+        lengths.get(feeds.memory).push(feeds.past.dims[3]);
+        return run(feeds);
+      });
+      expect(await Promise.all([pipe("word", { ...pair, max_new_tokens: 1 }), pipe("word word", { src_lang: "pl", tgt_lang: "en" })])).toEqual([[{ translation_text: "word" }], [{ translation_text: "word word word" }]]);
+      expect([...lengths.values()]).toEqual(expect.arrayContaining([[0], [0, 1, 2, 3]]));
+      expect(lengths.size).toBe(2);
+    });
+
     it("releases decoder state after an error and preserves caller-owned inputs for retry", async () => {
       const input_ids = new Tensor("int64", [3n], [1, 1]);
       const languages = new Tensor("int64", [2n, 7n], [2]);
-      const run = jest.spyOn(pipe.model.sessions.decoder, "run").mockRejectedValueOnce(new Error("decoder failed"));
+      const decoder = pipe.model.sessions.decoder;
+      const firstStep = decoder.run.bind(decoder);
+      const run = jest.spyOn(decoder, "run").mockImplementationOnce(firstStep).mockRejectedValueOnce(new Error("decoder failed"));
       try {
         await expect(pipe.model.generate({ input_ids, languages })).rejects.toThrow("decoder failed");
-        const [{ memory, past, token }] = run.mock.calls[0];
-        for (const tensor of [memory, past, token]) expect(() => tensor.data).toThrow();
+        expect(run).toHaveBeenCalledTimes(2);
+        for (const [feeds] of run.mock.calls) {
+          for (const tensor of Object.values(feeds)) expect(() => tensor.data).toThrow();
+        }
         const output = await pipe.model.generate({ input_ids, languages, max_new_tokens: 1 });
         expect(output.tolist()).toEqual([[1n, 3n]]);
         output.dispose();
@@ -113,15 +168,24 @@ export default () => {
       "matches the greedy references with %s",
       async (dtype) => {
         const translate = await pipeline(PIPELINE_ID, localModel, { dtype, local_files_only: true });
+        const batchDecode = translate.tokenizer.batch_decode.bind(translate.tokenizer);
+        let ids;
+        const decode = jest.spyOn(translate.tokenizer, "batch_decode").mockImplementation((output, options) => {
+          ids = Array.from(output.data, Number);
+          return batchDecode(output, options);
+        });
         try {
-          for (const [text, src_lang, tgt_lang, translation_text] of [
-            ["Where is the train station?", "en", "pl", "Gdzie jest stacja kolejowa?"],
-            ["Guten Morgen!", "de", "en", "Good morning!"],
-            ["Καλημέρα!", "el", "fr", "Bonjour !"],
+          for (const [text, src_lang, tgt_lang, translation_text, expectedIds] of [
+            ["Where is the train station?", "en", "pl", "Gdzie jest stacja kolejowa?", [1, 62532, 203, 71860, 81168, 103, 2]],
+            ["Guten Morgen!", "de", "en", "Good morning!", [1, 8564, 16376, 239, 2]],
+            ["Καλημέρα!", "el", "fr", "Bonjour !", [1, 62695, 1238, 2]],
+            ["We left home early this morning because we wanted to catch the first train to the city.", "en", "fr", "Nous sommes partis de chez nous tôt ce matin parce que nous voulions attraper le premier train pour la ville.", [1, 1863, 7101, 37048, 5, 3412, 612, 27806, 162, 19162, 7184, 19, 612, 7394, 31716, 6, 266, 25167, 64, 37, 1401, 6140, 157, 10, 1963, 4, 2]],
           ]) {
             expect(await translate(text, { src_lang, tgt_lang })).toEqual([{ translation_text }]);
+            expect(ids).toEqual(expectedIds);
           }
         } finally {
+          decode.mockRestore();
           await translate.dispose();
         }
       },
