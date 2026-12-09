@@ -142,6 +142,17 @@ describe("explicit thinking opt-out", () => {
     expect(isAllowed(enabled, "{".charCodeAt(0))).toBe(true);
   });
 
+  it("falls back to the plain constraint for a malformed content field even with thinking enabled", () => {
+    const { fields } = gemmaTokenizer.response_template;
+    const malformed = { ...gemmaTokenizer, response_template: { ...gemmaTokenizer.response_template, fields: { ...fields, content: "text" } } };
+    const options = { enable_thinking: true };
+    const plain = scoresFor(malformed, prompt, options);
+    expect(plain.data).toEqual(scoresFor({ ...gemmaTokenizer, response_template: null }, prompt, options).data);
+    expect(isAllowed(plain, "{".charCodeAt(0))).toBe(true);
+    expect(isAllowed(plain, openerId)).toBe(false);
+    expect(isAllowed(scoresFor(gemmaTokenizer, prompt, options), openerId)).toBe(true);
+  });
+
   it.each([undefined, { enable_thinking: true }])("continues a prefilled open thinking region (%j)", (options) => {
     const source = { ...tokenizer, response_template: QWEN3_RESPONSE_TEMPLATE };
     const processor = new StructuredOutputProcessor(source, { type: "regex", regex: "ok" }, options);

@@ -363,7 +363,9 @@ function advanceLiteralSearch(
 const warnedTemplates = new Set<string>();
 
 type TemplateField = Record<string, unknown>;
-type ResponseTemplate = TemplateField & { fields?: { reasoning_content?: TemplateField; content?: TemplateField } };
+function isTemplateField(value: unknown): value is TemplateField {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /**
  * Builds the thinking-aware protocol from the tokenizer's response template. Templates the
@@ -371,10 +373,10 @@ type ResponseTemplate = TemplateField & { fields?: { reasoning_content?: Templat
  * unsupported template never turns a working constraint into an error.
  */
 export function responseProtocol(source: TokenizerSource): ProtocolConfig | undefined {
-    const template = (source as { response_template?: ResponseTemplate | null }).response_template;
-    const thinking = template?.fields?.reasoning_content;
-    const content = template?.fields?.content;
-    if (!template || !thinking || !content) return undefined;
+    const template = (source as { response_template?: unknown }).response_template;
+    if (!isTemplateField(template) || !isTemplateField(template.fields)) return undefined;
+    const { reasoning_content: thinking, content } = template.fields;
+    if (!isTemplateField(thinking) || !isTemplateField(content)) return undefined;
     try {
         return buildProtocol(template, thinking, content);
     } catch (error) {
