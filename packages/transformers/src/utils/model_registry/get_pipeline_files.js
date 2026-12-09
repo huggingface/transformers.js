@@ -15,17 +15,15 @@ import { SUPPORTED_TASKS, TASK_ALIASES } from '../../pipelines/index.js';
  * @param {import('../../configs.js').PretrainedConfig} [options.config=null] - Pre-loaded config
  * @param {string|null} [options.cache_dir=null] Custom local cache directory.
  * @param {boolean} [options.local_files_only=false] Never hit the network if true.
- * @param {boolean} [options.include_optional_files=true] Include lazy processor assets such as the word-alignment tokenizer.
  * @param {string} [options.revision='main'] Git branch, tag, or commit SHA.
  * @param {import('../dtypes.js').DataType|Record<string, import('../dtypes.js').DataType>} [options.dtype=null] - Override dtype
  * @param {import('../devices.js').DeviceType|Record<string, import('../devices.js').DeviceType>} [options.device=null] - Override device
  * @param {string} [options.model_file_name=null] - Override the model file name (excluding .onnx suffix)
  * @param {Partial<import('../../env.js').TransformersEnvironmentSession>} [options.env={}] Session-scopable environment overrides.
- * @param {typeof import('./get_processor_files.js').get_processor_files} [discoverProcessorFiles] Processor discovery used during pipeline startup.
  * @returns {Promise<string[]>} Array of file paths that will be loaded
  * @throws {Error} If the task is not supported
  */
-export async function get_pipeline_files(task, modelId, options = {}, discoverProcessorFiles = undefined) {
+export async function get_pipeline_files(task, modelId, options = {}) {
     // Apply task aliases
     task = TASK_ALIASES[task] ?? task;
 
@@ -45,15 +43,11 @@ export async function get_pipeline_files(task, modelId, options = {}, discoverPr
     const include_tokenizer = type !== 'audio' && type !== 'image';
     const include_processor = type !== 'text';
 
-    const files = await get_files(
-        modelId,
-        {
-            ...options,
-            include_tokenizer,
-            include_processor,
-        },
-        discoverProcessorFiles,
-    );
+    const files = await get_files(modelId, {
+        ...options,
+        include_tokenizer,
+        include_processor,
+    });
 
     // When loading multimodal models via the text-generation pipeline,
     // only load the sessions needed for text generation (embed_tokens, decoder_model_merged)

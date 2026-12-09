@@ -8,18 +8,6 @@ import { AssetLoadingContext } from '../hub/AssetLoadingContext.js';
 import { tryCache } from '../cache.js';
 import { get_files } from './get_files.js';
 import { get_pipeline_files } from './get_pipeline_files.js';
-import { get_processor_files } from './get_processor_files.js';
-import { IMAGE_PROCESSOR_NAME, PROCESSOR_NAME } from '../constants.js';
-
-async function processorFilesForClear(modelId, options) {
-    try {
-        return await get_processor_files(modelId, options);
-    } catch (error) {
-        // Explicit recovery must also remove an unreadable processor manifest.
-        if (error instanceof SyntaxError) return [IMAGE_PROCESSOR_NAME, PROCESSOR_NAME];
-        throw error;
-    }
-}
 
 /**
  * @typedef {Object} FileClearStatus
@@ -107,7 +95,7 @@ export async function clear_cache(modelId, options = {}) {
         throw new Error('modelId is required');
     }
 
-    const files = await get_files(modelId, options, processorFilesForClear);
+    const files = await get_files(modelId, options);
     return await clear_files_from_cache(modelId, files, options);
 }
 
@@ -133,6 +121,6 @@ export async function clear_pipeline_cache(task, modelId, options = {}) {
         throw new Error('modelId is required');
     }
 
-    const files = await get_pipeline_files(task, modelId, options, processorFilesForClear);
+    const files = await get_pipeline_files(task, modelId, options);
     return await clear_files_from_cache(modelId, files, options);
 }

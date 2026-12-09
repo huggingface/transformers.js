@@ -3,35 +3,12 @@
  */
 
 import { AssetLoadingContext } from '../hub/AssetLoadingContext.js';
-import { FileResponse } from '../hub/FileResponse.js';
 import { handleError, isValidUrl } from '../hub/utils.js';
 import { memoizePromise } from '../memoize_promise.js';
 
 /**
  * @typedef {import('./ModelRegistry.js').RegistryLoadingOptions} RegistryLoadingOptions
  */
-
-/** @param {string} path @param {AssetLoadingContext} context */
-async function readMetadataHeaders(path, context, method = 'GET') {
-    const headers = method === 'GET' ? { Range: 'bytes=0-0' } : {};
-    const response = await context.read(path, { method, headers, cache: 'no-store' });
-    // FileResponse gets its headers from stat; accessing its body would open a stream.
-    // Stop fetch bodies even if Range was ignored, without waiting for another clone.
-    if (!(response instanceof FileResponse)) void response.body?.cancel().catch(() => {});
-    return { status: response.status, headers: response.headers };
-}
-
-/** @param {{status: number, headers: Headers}} response @param {boolean} fromCache */
-function fileMetadata({ status, headers }, fromCache) {
-    const range = status === 206 ? headers.get('content-range')?.match(/bytes \d+-\d+\/(\d+)/) : null;
-    const size = status === 206 ? range?.[1] : headers.get('content-length');
-    return {
-        exists: true,
-        size: size ? parseInt(size, 10) : undefined,
-        contentType: headers.get('content-type') || undefined,
-        fromCache,
-    };
-}
 
 /**
  * Makes a Range request to get file metadata without downloading full content.
@@ -43,9 +20,9 @@ function fileMetadata({ status, headers }, fromCache) {
  * 4. This mismatch causes progress bar inconsistencies when tracking multiple files
  * 5. Range requests typically aren't compressed, and content-range header shows true uncompressed size
  *
- * @param {string} urlOrPath The URL/path of the file.
+ * @param {URL|string} urlOrPath The URL/path of the file.
  * @param {AssetLoadingContext} context Captured resource-loading settings.
- * @returns {Promise<{status: number, headers: Headers}|null>} Remote status and headers, or null if not supported.
+ * @returns {Promise<Response|null>} A promise that resolves to a Response object or null if not supported.
  * @private
  */
 async function fetch_file_head(urlOrPath, context) {
@@ -54,13 +31,9 @@ async function fetch_file_head(urlOrPath, context) {
         return null;
     }
 
-    return memoizePromise(context.key(urlOrPath, 'metadata'), async () => {
-        const response = await readMetadataHeaders(urlOrPath, context);
-        if ((response.status < 200 || response.status >= 300) && response.status !== 404 && response.status !== 416) {
-            handleError(response.status, urlOrPath, true);
-        }
-        return response;
-    });
+    return /** @type {Response} */ (
+        await context.read(urlOrPath, { method: 'GET', headers: { Range: 'bytes=0-0' }, cache: 'no-store' })
+    );
 }
 
 /**
@@ -86,7 +59,13 @@ export function get_file_metadata(path_or_repo_id, filename, options = {}) {
  * @param {string} path_or_repo_id @param {string} filename @param {AssetLoadingContext} context
  * @private
  */
-export async function get_file_metadata_with_context(path_or_repo_id, filename, context) {
+export function get_file_metadata_with_context(path_or_repo_id, filename, context) {
+    const key = context.key(path_or_repo_id, 'metadata', filename);
+    return memoizePromise(key, () => _get_file_metadata(path_or_repo_id, filename, context));
+}
+
+/** @param {string} path_or_repo_id @param {string} filename @param {AssetLoadingContext} context @private */
+async function _get_file_metadata(path_or_repo_id, filename, context) {
     /** @type {import('../cache.js').CacheInterface | null} */
     const cache = await context.getCache();
     const resource = context.resolve(path_or_repo_id, filename, cache);
@@ -95,7 +74,14 @@ export async function get_file_metadata_with_context(path_or_repo_id, filename, 
     // Check cache first - if cached, we can get metadata from the cached response
     const cachedResponse = (await context.match(cache, resource.cacheKeys))?.response;
     if (cachedResponse !== undefined && typeof cachedResponse !== 'string') {
-        return fileMetadata(cachedResponse, true);
+        const size = cachedResponse.headers.get('content-length');
+        const contentType = cachedResponse.headers.get('content-type');
+        return {
+            exists: true,
+            size: size ? parseInt(size, 10) : undefined,
+            contentType: contentType || undefined,
+            fromCache: true,
+        };
     }
 
     // Check local file system
@@ -103,29 +89,21 @@ export async function get_file_metadata_with_context(path_or_repo_id, filename, 
         const isURL = isValidUrl(localPath, ['http:', 'https:']);
         if (!isURL) {
             try {
-                let response = await readMetadataHeaders(localPath, context);
-                // An empty local file cannot satisfy a first-byte request.
-                if (response.status === 416 && response.headers.get('content-range') === 'bytes */0') {
-                    return { exists: true, size: 0, fromCache: false };
-                }
-                if (response.status === 416) {
-                    // The local source answered the range request. If HEAD is
-                    // unavailable, retain that source with an unknown size.
-                    try {
-                        response = await readMetadataHeaders(localPath, context, 'HEAD');
-                    } catch {
-                        return { exists: true, fromCache: false };
-                    }
-                    if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
-                        return { exists: true, fromCache: false };
-                    }
-                }
-                if (response.status !== 404) {
-                    if (response.status !== 200 && response.status !== 206) {
+                const response = await context.read(localPath);
+                if (typeof response !== 'string' && response.status !== 404) {
+                    if (response.status !== 200) {
                         const stale = await context.match(cache, resource.obsoleteCacheKeys);
                         if (stale) return { exists: true, fromCache: true };
                     }
-                    return fileMetadata(response, false);
+                    const size = response.headers.get('content-length');
+                    const contentType = response.headers.get('content-type');
+
+                    return {
+                        exists: true,
+                        size: size ? parseInt(size, 10) : undefined,
+                        contentType: contentType || undefined,
+                        fromCache: false,
+                    };
                 }
             } catch (e) {
                 // File doesn't exist locally, continue to remote check
@@ -148,11 +126,50 @@ export async function get_file_metadata_with_context(path_or_repo_id, filename, 
         }
 
         if (rangeResponse && rangeResponse.status >= 200 && rangeResponse.status < 300) {
-            return fileMetadata(rangeResponse, false);
+            let size;
+            const contentType = rangeResponse.headers.get('content-type');
+
+            // A 206 response carries a content-range header with the total uncompressed size.
+            if (rangeResponse.status === 206) {
+                const contentRange = rangeResponse.headers.get('content-range');
+                if (contentRange) {
+                    // Format: "bytes 0-0/12345" where 12345 is the total uncompressed size
+                    const match = contentRange.match(/bytes \d+-\d+\/(\d+)/);
+                    if (match) {
+                        size = parseInt(match[1], 10);
+                    }
+                }
+            } else if (rangeResponse.status === 200) {
+                // Server ignored the Range request and is sending the full file, so cancel the body.
+                try {
+                    await rangeResponse.body?.cancel();
+                } catch (cancelError) {
+                    // Body may already be consumed, or not cancellable.
+                }
+            }
+
+            // Fall back to content-length when there is no content-range.
+            if (size === undefined) {
+                const contentLength = rangeResponse.headers.get('content-length');
+                size = contentLength ? parseInt(contentLength, 10) : undefined;
+            }
+
+            return {
+                exists: true,
+                size,
+                contentType: contentType || undefined,
+                fromCache: false,
+            };
         }
 
         const stale = await context.match(cache, resource.obsoleteCacheKeys);
         if (stale) return { exists: true, fromCache: true };
+
+        // 404 means the file does not exist, and 416 is what a zero-length file returns for `bytes=0-0`.
+        // Any other failure status (401/403, 429, 5xx, ...) is an error, not "missing".
+        if (rangeResponse && rangeResponse.status !== 404 && rangeResponse.status !== 416) {
+            handleError(rangeResponse.status, remoteURL, true);
+        }
     }
 
     // Old configs are also loadable for local paths that cannot be refreshed from the Hub.

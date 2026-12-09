@@ -114,9 +114,7 @@ import { get_available_dtypes } from './get_available_dtypes.js';
 /**
  * @typedef {Omit<import('../hub.js').PretrainedOptions, 'progress_callback'>} RegistryLoadingOptions
  * Loading options for discovery/cache operations, which do not emit download progress events.
- * @typedef {RegistryLoadingOptions & {include_optional_files?: boolean}} RegistryProcessorOptions
- * Includes lazy processor assets by default. Set `include_optional_files: false` for startup assets only.
- * @typedef {RegistryProcessorOptions & Pick<import('../hub.js').ModelSpecificPretrainedOptions, 'dtype'|'device'|'model_file_name'> & {include_tokenizer?: boolean, include_processor?: boolean}} RegistryOptions
+ * @typedef {RegistryLoadingOptions & Pick<import('../hub.js').ModelSpecificPretrainedOptions, 'dtype'|'device'|'model_file_name'> & {include_tokenizer?: boolean, include_processor?: boolean}} RegistryOptions
  * Loading and file-selection options consumed by the model registry. Discovery does not support progress callbacks.
  */
 
@@ -201,7 +199,7 @@ export class ModelRegistry {
      * Get processor files needed for a specific model.
      *
      * @param {string} modelId - The model id
-     * @param {RegistryProcessorOptions} [options] Discovery options (no progress callbacks).
+     * @param {RegistryLoadingOptions} [options] Discovery options (no progress callbacks).
      * @returns {Promise<string[]>} Array of processor file paths
      *
      * **Example:**

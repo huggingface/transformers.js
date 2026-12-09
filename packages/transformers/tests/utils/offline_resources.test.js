@@ -10,7 +10,7 @@ import { AssetLoadingContext } from "../../src/utils/hub/AssetLoadingContext.js"
 import { PretrainedConfig } from "../../src/configs.js";
 import { pipeline } from "../../src/pipelines.js";
 import { SUPPORTED_TASKS } from "../../src/pipelines/index.js";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -149,147 +149,6 @@ describe("audio fail-fast capability", () => {
 });
 
 describe("required offline tokenizers", () => {
-  it("distinguishes cached Cohere transcription files from word-alignment assets", async () => {
-    const model = "offline/cohere-asr-v2";
-    const options = { dtype: "fp32", local_files_only: true, revision: "test-revision" };
-    const entries = new Map();
-    const cache = {
-      match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined),
-      put: jest.fn(async (key, response) => entries.set(key, await response.arrayBuffer())),
-      delete: async (key) => entries.delete(key),
-    };
-    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
-    Object.assign(env, { useCustomCache: true, customCache: cache });
-    try {
-      const context = new AssetLoadingContext(options);
-      const key = (file) => context.resolve(model, file, cache).proposedCacheKey;
-      const cacheFixture = async (file) => entries.set(key(file), await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url)));
-      const required = ["config.json", "generation_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"];
-      for (const file of required.filter((file) => file !== "tokenizer_config.json")) await cacheFixture(file);
-      expect(await ModelRegistry.get_tokenizer_files(model, options)).toEqual(["tokenizer.json", "tokenizer_config.json"]);
-      for (const local_files_only of [true, false]) {
-        await expect(ModelRegistry.get_model_files(model, { ...options, local_files_only, env: { allowLocalModels: false, allowRemoteModels: false } })).rejects.toThrow(/Invalid configuration/);
-      }
-      const alignment = ["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"];
-      await cacheFixture("processor_config.json");
-      for (const file of alignment) await cacheFixture(file);
-      for (const include_optional_files of [true, false]) {
-        const partial = await ModelRegistry.is_pipeline_cached_files("asr", model, { ...options, include_optional_files });
-        expect(partial.allCached).toBe(false);
-        expect(partial.files.filter((f) => !f.cached)).toEqual([{ file: "tokenizer_config.json", cached: false }]);
-      }
-      await expect(pipeline("asr", model, options)).rejects.toBeInstanceOf(ModelFileNotFoundError);
-      await cacheFixture("tokenizer_config.json");
-      for (const file of ["processor_config.json", ...alignment]) entries.delete(key(file));
-      const status = () => ModelRegistry.is_pipeline_cached_files("asr", model, options);
-      expect((await status()).files.filter((f) => !f.cached).map((f) => f.file)).toEqual(["processor_config.json", ...alignment]);
-      await cacheFixture("processor_config.json");
-      expect(await ModelRegistry.is_pipeline_cached("asr", model, { ...options, include_optional_files: false })).toBe(true);
-      expect(await ModelRegistry.is_pipeline_cached("asr", model, options)).toBe(false);
-      for (const file of alignment) await cacheFixture(file);
-      expect((await status()).allCached).toBe(true);
-
-      const preprocessor = "preprocessor_config.json";
-      const progress_callback = jest.fn();
-      await ModelRegistry.get_processor_files(model, { ...options, progress_callback });
-      expect(progress_callback).not.toHaveBeenCalled();
-      const manifest = entries.get(key(preprocessor));
-      entries.delete(key(preprocessor));
-      expect((await status()).files.filter((f) => !f.cached)).toEqual([{ file: preprocessor, cached: false }]);
-      const fetch = jest.fn(async () => new Response(manifest));
-      const online = { ...options, local_files_only: false, env: { fetch } };
-      expect((await ModelRegistry.is_pipeline_cached_files("asr", model, online)).allCached).toBe(false);
-      expect(fetch).not.toHaveBeenCalled();
-      // Standalone discovery may read the remote manifest, but never stores it.
-      await ModelRegistry.get_processor_files(model, { ...online, progress_callback });
-      expect(fetch).toHaveBeenCalled();
-      expect(cache.put).not.toHaveBeenCalled();
-      expect(progress_callback).not.toHaveBeenCalled();
-
-      entries.set(key(preprocessor), "malformed JSON");
-      await expect(ModelRegistry.get_processor_files(model, options)).rejects.toThrow(SyntaxError);
-      entries.set(key(preprocessor), manifest);
-      expect((await status()).allCached).toBe(true);
-      await ModelRegistry.clear_pipeline_cache("asr", model, options);
-      expect(entries.size).toBe(0);
-      const cleared = await status();
-      expect(cleared.allCached).toBe(false);
-      expect(cleared.files.every((f) => !f.cached)).toBe(true);
-    } finally {
-      Object.assign(env, saved);
-    }
-  });
-
-  it.each([
-    ["model", "{"],
-    ["pipeline", "{"],
-    ["model", "null"],
-    ["pipeline", "null"],
-  ])("clears the offline %s cache when the processor manifest contains %j", async (scope, manifest) => {
-    const model = `offline/corrupt-vit-${scope}`;
-    const options = { local_files_only: true, dtype: "fp32" };
-    const entries = new Map();
-    const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: jest.fn(), delete: async (key) => entries.delete(key) };
-    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
-    Object.assign(env, { useCustomCache: true, customCache: cache });
-    try {
-      const context = new AssetLoadingContext(options);
-      for (const [file, value] of [
-        ["config.json", '{"model_type":"vit"}'],
-        ["preprocessor_config.json", manifest],
-        ["onnx/model.onnx", "graph"],
-      ]) {
-        entries.set(context.resolve(model, file, cache).proposedCacheKey, value);
-      }
-      expect(await ModelRegistry.get_tokenizer_files(model, options)).toEqual([]);
-      await expect(ModelRegistry.get_files(model, options)).rejects.toThrow(SyntaxError);
-      const result = scope === "model" ? await ModelRegistry.clear_cache(model, options) : await ModelRegistry.clear_pipeline_cache("image-classification", model, options);
-      expect(result.filesDeleted).toBe(3);
-      expect(entries.size).toBe(0);
-      expect(cache.put).not.toHaveBeenCalled();
-    } finally {
-      Object.assign(env, saved);
-    }
-  });
-
-  it("rejects a null model config after one read-only fetch", async () => {
-    const fetch = jest.fn(async () => new Response("null"));
-    const cache = { match: async () => undefined, put: jest.fn() };
-    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
-    Object.assign(env, { useCustomCache: true, customCache: cache });
-    try {
-      await expect(ModelRegistry.get_model_files("test/null-config", { env: { allowLocalModels: false, allowRemoteModels: true, fetch } })).rejects.toThrow(/config\.json.*expected a JSON object/);
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(cache.put).not.toHaveBeenCalled();
-    } finally {
-      Object.assign(env, saved);
-    }
-  });
-
-  it("attaches the image processor after an offline cache repair", async () => {
-    const model = "offline/repaired-vit";
-    const options = { local_files_only: true, dtype: "fp32" };
-    const entries = new Map();
-    const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: async () => {} };
-    const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
-    Object.assign(env, { useCustomCache: true, customCache: cache });
-    let pipe;
-    try {
-      const context = new AssetLoadingContext(options);
-      const key = (file) => context.resolve(model, file, cache).proposedCacheKey;
-      entries.set(key("config.json"), JSON.stringify({ model_type: "vit" }));
-      entries.set(key("onnx/model.onnx"), await readFile(new URL("../fixtures/cohere_asr_v2/onnx/encoder_model.onnx", import.meta.url)));
-      const file = "preprocessor_config.json";
-      expect((await ModelRegistry.get_file_metadata(model, file, options)).exists).toBe(false);
-      entries.set(key(file), JSON.stringify({ image_processor_type: "ViTImageProcessor" }));
-      pipe = await pipeline("image-classification", model, options);
-      expect(pipe.processor.image_processor.constructor.name).toBe("ViTImageProcessor");
-    } finally {
-      await pipe?.dispose();
-      Object.assign(env, saved);
-    }
-  });
-
   it("rejects a tokenizer-less text pipeline before loading its model", async () => {
     const modelLoad = jest.spyOn(SUPPORTED_TASKS["text-generation"].model, "from_pretrained").mockResolvedValue({});
     try {
@@ -355,6 +214,7 @@ describe("required offline tokenizers", () => {
       expect(visionFiles).toContain("onnx/model.onnx");
       expect(visionFiles).not.toContain("tokenizer.json");
       const fixture = localTokenizer(argumentsTemplate);
+      // Use a distinct identity: metadata memoization intentionally retains an earlier absence.
       const present = join(directory, "present");
       await mkdir(present);
       await writeFile(join(present, "tokenizer.json"), JSON.stringify(fixture._tokenizerJSON));

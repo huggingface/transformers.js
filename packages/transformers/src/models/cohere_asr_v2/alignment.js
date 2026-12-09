@@ -1,3 +1,5 @@
+import { max } from '../../utils/maths.js';
+
 // Keep just the classes used by this transcript.
 export function compactRow({ word_timestamp_logits, word_boundary_logits }, classes) {
     const [, count, vocab] = word_timestamp_logits.dims;
@@ -165,7 +167,7 @@ function refine(anchors, boundary, config) {
         previousLow = low;
         back.push({ low, parents });
     }
-    let position = previousLow + previous.indexOf(Math.max(...previous));
+    let position = previousLow + max(previous)[1];
     const result = [];
     for (let i = back.length - 1; i >= 0; --i) {
         result[i] = position;

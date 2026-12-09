@@ -3,7 +3,6 @@ import { selectDevice } from '../devices.js';
 import { resolveExternalDataFormat, getExternalDataChunkNames } from '../model-loader.js';
 import { getSessionsConfig } from '../../models/session_config.js';
 import { AutoConfig } from '../../configs.js';
-import { readRegistryJSON } from '../hub.js';
 import { AssetLoadingContext } from '../hub/AssetLoadingContext.js';
 import { memoizePromise } from '../memoize_promise.js';
 import { resolve_model_type } from './resolve_model_type.js';
@@ -38,12 +37,7 @@ export function get_config(modelId, options = {}) {
         return AutoConfig.from_pretrained(modelId, load_options);
     }
     const key = new AssetLoadingContext(load_options).key(modelId, 'config');
-    return memoizePromise(key, async () =>
-        AutoConfig.from_pretrained(modelId, {
-            ...load_options,
-            config: await readRegistryJSON(modelId, 'config.json', load_options),
-        }),
-    );
+    return memoizePromise(key, () => AutoConfig.from_pretrained(modelId, load_options));
 }
 
 /**

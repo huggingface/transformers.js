@@ -2,7 +2,7 @@ import { CohereAsrProcessor } from '../cohere_asr/processing_cohere_asr.js';
 import { getModelJSON } from '../../utils/hub.js';
 import { PreTrainedTokenizer } from '../../tokenization_utils.js';
 import { Tensor } from '../../utils/tensor.js';
-import { ScopedProgressCallback } from '../../utils/core.js';
+import { DefaultProgressCallback } from '../../utils/core.js';
 import { compactRow, timeWords } from './alignment.js';
 
 function usesNoSpaces(text, language) {
@@ -15,8 +15,6 @@ function usesNoSpaces(text, language) {
 }
 
 export class CohereAsrV2Processor extends CohereAsrProcessor {
-    static optional_files = ['alignment_tokenizer/tokenizer.json', 'alignment_tokenizer/tokenizer_config.json'];
-
     /** @private @type {() => Promise<PreTrainedTokenizer>} */
     loadAlignmentTokenizer;
 
@@ -30,15 +28,14 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
     static async from_pretrained(path, options = {}) {
         const processor = /** @type {CohereAsrV2Processor} */ (await super.from_pretrained(path, options));
         // Lazy loads report to the caller, without retaining startup's model buffers or totals.
-        if (options.progress_callback instanceof ScopedProgressCallback) {
+        if (options.progress_callback instanceof DefaultProgressCallback) {
             options = { ...options, progress_callback: options.progress_callback.callback };
         }
         processor.loadAlignmentTokenizer = async () => {
-            const progress_callback = options.progress_callback
-                ? new ScopedProgressCallback(options.progress_callback)
-                : undefined;
             const [json, config] = await Promise.all(
-                this.optional_files.map((file) => getModelJSON(path, file, true, { ...options, progress_callback })),
+                ['tokenizer.json', 'tokenizer_config.json'].map((file) =>
+                    getModelJSON(path, `alignment_tokenizer/${file}`, true, options),
+                ),
             );
             return new PreTrainedTokenizer(json, config);
         };

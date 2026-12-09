@@ -1,7 +1,7 @@
 import { pipeline, AutomaticSpeechRecognitionPipeline, Tensor } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
 import { fileURLToPath } from "node:url";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jest } from "@jest/globals";
@@ -22,63 +22,22 @@ export default () => {
       });
       afterAll(() => pipe?.dispose());
 
-      it("fetches config.json once when starting from a cold Hub repository", async () => {
-        const fetch = jest.fn(async (url) => {
-          const file = new URL(url).pathname.split("/resolve/main/")[1];
-          return new Response(await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url)));
-        });
-        const cache_dir = await mkdtemp(join(tmpdir(), "cohere-cold-start-"));
-        let cold;
+      it("transcribes offline without alignment assets and retries word timing once they are restored", async () => {
+        const directory = await mkdtemp(join(tmpdir(), "cohere-offline-"));
+        const alignment = join(model, "alignment_tokenizer");
+        const audio = new Float32Array(4000);
+        let offline;
         try {
-          cold = await pipeline(PIPELINE_ID, "test/cold-cohere-asr", {
-            dtype: "fp32",
-            cache_dir,
-            env: { fetch, allowLocalModels: false },
-          });
-          expect(await cold(new Float32Array(4000))).toEqual({ text: "word word" });
-          expect(fetch.mock.calls.filter(([url, init]) => String(url).endsWith("/config.json") && !new Headers(init?.headers).has("range"))).toHaveLength(1);
+          await cp(model, directory, { recursive: true, filter: (source) => source !== alignment });
+          offline = await pipeline(PIPELINE_ID, directory, { dtype: "fp32", local_files_only: true });
+          expect(await offline(audio)).toEqual({ text: "word word" });
+          await expect(offline(audio, { return_timestamps: "word" })).rejects.toThrow(/alignment_tokenizer/);
+          await cp(alignment, join(directory, "alignment_tokenizer"), { recursive: true });
+          const result = await offline(audio, { return_timestamps: "word" });
+          expect(result.chunks.map((word) => word.text)).toEqual(["word", "word"]);
         } finally {
-          await cold?.dispose();
-          await rm(cache_dir, { recursive: true, force: true });
-        }
-      });
-
-      it("completes progress for both concurrent startups and reports lazy alignment separately", async () => {
-        const cache_dir = await mkdtemp(join(tmpdir(), "cohere-progress-"));
-        const fetch = async (url) => {
-          const file = new URL(url).pathname.split("/resolve/main/")[1];
-          const data = await readFile(new URL(`../fixtures/cohere_asr_v2/${file}`, import.meta.url));
-          return new Response(data, { headers: { "content-length": String(data.length) } });
-        };
-        const options = { dtype: "fp32", cache_dir, env: { fetch, allowLocalModels: false } };
-        const listeners = [[], []];
-        const pipes = [];
-        try {
-          await Promise.all(
-            listeners.map(async (events, i) => {
-              pipes[i] = await pipeline(PIPELINE_ID, "test/concurrent-cohere", { ...options, progress_callback: (e) => events.push(e) });
-            }),
-          );
-          await Promise.all(
-            pipes.map(async (asr, i) => {
-              const events = listeners[i];
-              expect(events.filter((e) => e.file === "config.json" && e.status === "done")).toHaveLength(1);
-              expect(events.filter((e) => e.status === "progress_total").at(-1).progress).toBe(100);
-              events.length = 0;
-              const result = await asr(new Float32Array(4000), { return_timestamps: "word" });
-              expect(result.chunks).toHaveLength(2);
-              expect(
-                events
-                  .filter((e) => e.status === "done")
-                  .map((e) => e.file)
-                  .sort(),
-              ).toEqual(["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"]);
-              expect(events.some((e) => e.status === "progress_total")).toBe(false);
-            }),
-          );
-        } finally {
-          await Promise.all(pipes.map((pipe) => pipe.dispose()));
-          await rm(cache_dir, { recursive: true, force: true });
+          await offline?.dispose();
+          await rm(directory, { recursive: true, force: true });
         }
       });
 

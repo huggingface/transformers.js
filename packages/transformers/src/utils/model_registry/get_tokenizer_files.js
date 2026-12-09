@@ -1,5 +1,4 @@
 import { get_file_metadata } from './get_file_metadata.js';
-import { readRegistryJSON } from '../hub.js';
 
 /**
  * Returns the list of files that will be loaded for a tokenizer.
@@ -14,13 +13,8 @@ export async function get_tokenizer_files(modelId, options = {}) {
         throw new Error('modelId is required for get_tokenizer_files');
     }
 
-    // Cohere's decoder prompt requires the root tokenizer even when inspecting an incomplete cache.
-    if (
-        options.config?.model_type === 'cohere_asr_v2' ||
-        (await get_file_metadata(modelId, 'tokenizer_config.json', options)).exists ||
-        (!options.config &&
-            (await readRegistryJSON(modelId, 'config.json', options, true))?.model_type === 'cohere_asr_v2')
-    ) {
+    const metadata = await get_file_metadata(modelId, 'tokenizer_config.json', options);
+    if (metadata.exists) {
         return ['tokenizer.json', 'tokenizer_config.json'];
     }
 
