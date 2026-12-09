@@ -522,8 +522,8 @@ describe("Response templates", () => {
       expect(normalize(parse_content(input, "python-call-list", {}))).toEqual(normalize(output));
     });
 
-    it.each([...pythonCallListFixtures.rejected, ...jsCallListFixtures.rejected])("rejects strict python-call-list fixture: $input", ({ input, error }) => {
-      expect(() => parse_content(input, "python-call-list", {})).toThrow(error ?? "python-call-list");
+    it.each([...pythonCallListFixtures.rejected, ...jsCallListFixtures.rejected])("rejects strict python-call-list fixture: $input", ({ input, reason }) => {
+      expect(() => parse_content(input, "python-call-list", {})).toThrow(reason === "positional arguments" ? reason : "python-call-list");
     });
 
     it.each(["list", "dict", "mixed"])("limits %s values to 100 levels, excluding the call list and parentheses", (kind) => {
@@ -864,19 +864,21 @@ describe("Response templates", () => {
     });
 
     it("streams text regions as they are generated", () => {
-      // Every character of a text region is emitted as soon as it can no longer be part of a delimiter.
-      const [, template, text] = STREAMING_FIXTURES[0];
-      const { events } = stream_all(template, chunk_fixed(text, 1));
-      const chunks = (field) =>
-        events
-          .filter((e) => e.type === "region_chunk" && e.field === field)
-          .map((e) => e.text)
-          .join("");
-      expect(chunks("reasoning_content")).toEqual("I should call a tool.");
-      expect(events.find((e) => e.type === "region_close" && e.field === "reasoning_content").value).toEqual("I should call a tool.");
-      // `tool_calls` is json → dirty chunks stream the raw body, parsed value on close.
-      expect(chunks("tool_calls")).toEqual('[{"tool_call_id": "0", "tool_name": "simple_tool", "parameters": {"a": 1}}]');
-      expect(new Set(events.filter((e) => e.type === "region_chunk").map((e) => `${e.field}:${e.dirty}`))).toEqual(new Set(["reasoning_content:false", "tool_calls:true"]));
+      const parser = new ResponseParser(cohere_template, { prefix: "" });
+      expect(parser.feed("<|START_THINKING|>I should call a tool.")).toEqual([
+        { type: "region_open", field: "reasoning_content" },
+        { type: "region_chunk", field: "reasoning_content", text: "I should call a tool.", dirty: false },
+      ]);
+      expect(parser.feed("<|END_THINKING|><|START_ACTION|>")).toEqual([
+        { type: "region_close", field: "reasoning_content", value: "I should call a tool." },
+        { type: "region_open", field: "tool_calls" },
+      ]);
+      for (const text of ['[{"tool_name":"simple_tool",', '"parameters":{"a":1}}]']) {
+        expect(parser.feed(text)).toEqual([{ type: "region_chunk", field: "tool_calls", text, dirty: true }]);
+      }
+      const calls = [{ type: "function", function: { name: "simple_tool", arguments: { a: 1 } } }];
+      expect(parser.feed("<|END_ACTION|>")).toEqual([{ type: "region_close", field: "tool_calls", value: calls }]);
+      expect(parser.finalize()).toEqual([{ role: "assistant", reasoning_content: "I should call a tool.", tool_calls: calls }, []]);
     });
 
     it("marks structured regions as dirty", () => {

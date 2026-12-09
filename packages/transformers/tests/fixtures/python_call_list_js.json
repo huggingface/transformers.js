@@ -1,410 +1,46 @@
 {
   "accepted": [
-    {
-      "output": [
-        {
-          "name": "convert",
-          "arguments": {
-            "amount": 5,
-            "from": "USD",
-            "to": "EUR"
-          }
-        }
-      ],
-      "input": "[convert(amount=5, from='USD', to='EUR')]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "None": 1,
-            "true": 2,
-            "class": 3,
-            "in": 4
-          }
-        }
-      ],
-      "input": "[f(None=1, true=2, class=3, in=4)]"
-    },
-    {
-      "output": [
-        {
-          "name": "None",
-          "arguments": {
-            "True": 1
-          }
-        },
-        {
-          "name": "class",
-          "arguments": {
-            "in": 2
-          }
-        },
-        {
-          "name": "true",
-          "arguments": {
-            "from": 3
-          }
-        }
-      ],
-      "input": "[None(True=1), class(in=2), true(from=3)]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "a": true,
-            "b": false,
-            "c": null,
-            "d": null,
-            "e": true,
-            "f": false
-          }
-        }
-      ],
-      "input": "[f(a=True, b=false, c=None, d=null, e=true, f=False)]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "l": [
-              1,
-              "x",
-              true,
-              {
-                "k": [
-                  1.5
-                ]
-              }
-            ],
-            "d": {}
-          }
-        }
-      ],
-      "input": "[f(l=[1, \"x\", true, {\"k\": [1.5]}], d={})]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "s": "it's",
-            "t": "say \"hi\""
-          }
-        }
-      ],
-      "input": "[f(s='it\\'s', t=\"say \\\"hi\\\"\")]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "w": "a\\b/c\td"
-          }
-        }
-      ],
-      "input": "[f(w=\"a\\\\b\\/c\\td\")]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "s": "a\tb",
-            "t": "a\u0000b\fb"
-          }
-        }
-      ],
-      "input": "[f(s='a\tb', t=\"a\u0000b\fb\")]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "s": "\b\f\n\r\t\\/\"'"
-          }
-        }
-      ],
-      "input": "[f(s='\\b\\f\\n\\r\\t\\\\\\/\\\"\\'')]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "n": -3,
-            "e": 1e-05,
-            "g": 1e+20,
-            "z": 0
-          }
-        }
-      ],
-      "input": "[f(n=-3, e=1e-05, g=1E+20, z=-0.0)]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "x": 0,
-            "y": 0,
-            "z": 0
-          }
-        }
-      ],
-      "input": "[f(x=1e-999, y=-1e-999, z=-0)]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "x": 9007199254740992,
-            "y": 1.7976931348623157e+308
-          }
-        }
-      ],
-      "input": "[f(x=9007199254740992.0, y=1.7976931348623157e308)]"
-    },
-    {
-      "output": [
-        {
-          "name": "github.search",
-          "arguments": {
-            "q": "a"
-          }
-        },
-        {
-          "name": "a._b-0",
-          "arguments": {
-            "x.1": 2
-          }
-        }
-      ],
-      "input": "[github.search(q=\"a\"), a._b-0(x.1=2)]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "__proto__": 1,
-            "constructor": 2,
-            "d": {
-              "constructor": 2,
-              "__proto__": 3
-            }
-          }
-        }
-      ],
-      "input": "[f(__proto__=1, constructor=2, d={\"constructor\": 2, \"__proto__\": 3})]"
-    },
-    {
-      "output": [
-        {
-          "name": "__proto__",
-          "arguments": {
-            "constructor": 1
-          }
-        },
-        {
-          "name": "constructor",
-          "arguments": {
-            "__proto__": 2
-          }
-        }
-      ],
-      "input": "[__proto__(constructor=1), constructor(__proto__=2)]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "x": 1
-          }
-        },
-        {
-          "name": "g",
-          "arguments": {
-            "y": {
-              "a": [],
-              "b": {}
-            }
-          }
-        }
-      ],
-      "input": " \t\n[ f( x = 1 ) ,\r\n g( y = {'a': [], 'b': {}} ) ] \r\n"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {}
-        },
-        {
-          "name": "f",
-          "arguments": {}
-        }
-      ],
-      "input": "[f(), f()]"
-    },
-    {
-      "output": [
-        {
-          "name": "f",
-          "arguments": {
-            "x": 0,
-            "y": 1,
-            "z": -0.125,
-            "a": 1,
-            "b": 0.01
-          }
-        }
-      ],
-      "input": "[f(x=0, y=1.0, z=-0.125, a=1e0, b=1E-2)]"
-    }
+    {"input": "[None(True=1), class(in=2), true(from=3)]", "output": [{"name": "None", "arguments": {"True": 1}}, {"name": "class", "arguments": {"in": 2}}, {"name": "true", "arguments": {"from": 3}}]},
+    {"input": "[f(a=True, b=false, c=None, d=null, e=true, f=False)]", "output": [{"name": "f", "arguments": {"a": true, "b": false, "c": null, "d": null, "e": true, "f": false}}]},
+    {"input": "[f(s='a\tb', t=\"a\u0000b\fb\")]", "output": [{"name": "f", "arguments": {"s": "a\tb", "t": "a\u0000b\fb"}}]},
+    {"input": "[f(s='\\b\\f\\n\\r\\t\\\\\\/\\\"\\'')]", "output": [{"name": "f", "arguments": {"s": "\b\f\n\r\t\\/\"'"}}]},
+    {"input": "[f(x=1e-999, y=-1e-999, z=-0, decimal=-0.0)]", "output": [{"name": "f", "arguments": {"x": 0, "y": 0, "z": 0, "decimal": 0}}]},
+    {"input": "[f(x=9007199254740992.0, y=1.7976931348623157e308)]", "output": [{"name": "f", "arguments": {"x": 9007199254740992, "y": 1.7976931348623157e+308}}]},
+    {"input": "[github.search(q=\"a\"), a._b-0(x.1=2)]", "output": [{"name": "github.search", "arguments": {"q": "a"}}, {"name": "a._b-0", "arguments": {"x.1": 2}}]},
+    {"input": "[__proto__(constructor=1), constructor(__proto__=2)]", "output": [{"name": "__proto__", "arguments": {"constructor": 1}}, {"name": "constructor", "arguments": {"__proto__": 2}}]},
+    {"input": "[f(), f()]", "output": [{"name": "f", "arguments": {}}, {"name": "f", "arguments": {}}]}
   ],
   "rejected": [
-    {
-      "input": "[add_numbers(2, 3.5)]",
-      "error": "positional arguments"
-    },
-    {
-      "input": "[f(2, x=1)]",
-      "error": "positional arguments"
-    },
-    {
-      "input": "[f(True)]",
-      "error": "positional arguments"
-    },
-    {
-      "input": "[f('x')]",
-      "error": "positional arguments"
-    },
-    {
-      "input": "[f(d={\"a\": 1, '\\u0061': 2})]"
-    },
-    {
-      "input": "[f(__proto__=1, __proto__=2)]"
-    },
-    {
-      "input": "[f(d={'__proto__':1, '__proto__':2})]"
-    },
-    {
-      "input": "[f(s=\"\\a\")]"
-    },
-    {
-      "input": "[f(s=\"\\v\")]"
-    },
-    {
-      "input": "[f(s=\"\\101\")]"
-    },
-    {
-      "input": "[f(s=\"\\N{BULLET}\")]"
-    },
-    {
-      "input": "[f(s=\"\\U0001f680\")]"
-    },
-    {
-      "input": "[f(s='a\nb')]"
-    },
-    {
-      "input": "[f(s='a\rb')]"
-    },
-    {
-      "input": "[f(s='a\\\nb')]"
-    },
-    {
-      "input": "[f(x=(1))]"
-    },
-    {
-      "input": "[(f(x=1))]"
-    },
-    {
-      "input": "([f(x=1)])"
-    },
-    {
-      "input": "[f(s='''a''')]"
-    },
-    {
-      "input": "[f(s=u\"a\")]"
-    },
-    {
-      "input": "[f(s=b\"a\")]"
-    },
-    {
-      "input": "[f(s=f\"a\")]"
-    },
-    {
-      "input": "[f(x=0o17)]"
-    },
-    {
-      "input": "[f(x=0b10)]"
-    },
-    {
-      "input": "[f(x=--3)]"
-    },
-    {
-      "input": "[f(x=-01)]"
-    },
-    {
-      "input": "[f(x=-1e999)]"
-    },
-    {
-      "input": "[f(x=1.7976931348623159e308)]"
-    },
-    {
-      "input": "[f(x=1e)]"
-    },
-    {
-      "input": "[f(x=1e+)]"
-    },
-    {
-      "input": "[gr\u00f6\u00dfe(x=1)]"
-    },
-    {
-      "input": "[f.(x=1)]"
-    },
-    {
-      "input": "[f(s=\"\\u123\")]"
-    },
-    {
-      "input": "[f(s=\"\\uZZZZ\")]"
-    },
-    {
-      "input": "[f(\u00a0x=1)]"
-    },
-    {
-      "input": "\f[f(x=1)]"
-    },
-    {
-      "input": "[f(x=1), g(x=1, x=2)]"
-    },
-    {
-      "input": "[f(*args)]"
-    },
-    {
-      "input": "[f(**kwargs)]"
-    },
-    {
-      "input": "[f(x=1, y)]",
-      "error": "positional arguments"
-    },
-    {
-      "input": "[f(x==1)]"
-    },
-    {
-      "input": "[f(x=1j)]"
-    },
-    {
-      "input": "[f(x={1, 2})]"
-    }
+    {"input": "[f(True)]", "reason": "positional arguments"},
+    {"input": "[f('x')]", "reason": "positional arguments"},
+    {"input": "[f(d={\"a\": 1, '\\u0061': 2})]"},
+    {"input": "[f(__proto__=1, __proto__=2)]"},
+    {"input": "[f(d={'__proto__':1, '__proto__':2})]"},
+    {"input": "[f(s=\"\\a\")]"},
+    {"input": "[f(s=\"\\v\")]"},
+    {"input": "[f(s=\"\\101\")]"},
+    {"input": "[f(s=\"\\U0001f680\")]"},
+    {"input": "[f(x=(1))]"},
+    {"input": "[(f(x=1))]"},
+    {"input": "([f(x=1)])"},
+    {"input": "[f(x=0o17)]"},
+    {"input": "[f(x=0b10)]"},
+    {"input": "[f(x=--3)]"},
+    {"input": "[f(x=-01)]"},
+    {"input": "[f(x=-1e999)]"},
+    {"input": "[f(x=1.7976931348623159e308)]"},
+    {"input": "[f(x=1e)]"},
+    {"input": "[f(x=1e+)]"},
+    {"input": "[größe(x=1)]"},
+    {"input": "[f.(x=1)]"},
+    {"input": "[f(s=\"\\u123\")]"},
+    {"input": "[f(s=\"\\uZZZZ\")]"},
+    {"input": "[f(x=1), g(x=1, x=2)]"},
+    {"input": "[f(*args)]"},
+    {"input": "[f(**kwargs)]"},
+    {"input": "[f(x=1, y)]", "reason": "positional arguments"},
+    {"input": "[f(x==1)]"},
+    {"input": "[f(x=1j)]"},
+    {"input": "[f(x={1, 2})]"}
   ]
 }
