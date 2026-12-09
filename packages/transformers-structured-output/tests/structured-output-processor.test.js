@@ -95,8 +95,13 @@ function encodeIds(text) {
   return Array.from(new TextEncoder().encode(text), BigInt);
 }
 
-function logits() {
-  return new Tensor("float32", new Float32Array(EOS_TOKEN_ID + 1).fill(1), [1, EOS_TOKEN_ID + 1]);
+function logits(vocabSize = EOS_TOKEN_ID + 1) {
+  return new Tensor("float32", new Float32Array(vocabSize).fill(1), [1, vocabSize]);
+}
+
+function withTemplateFields(source, fields) {
+  const template = source.response_template;
+  return { ...source, response_template: { ...template, fields: { ...template.fields, ...fields } } };
 }
 
 function isAllowed(scores, tokenId) {
@@ -127,7 +132,7 @@ describe("explicit thinking opt-out", () => {
   const prompt = "<|turn>system\nFollow instructions.<turn|>\n<|turn>user\nReturn JSON.<turn|>\n<|turn>model\n";
   function scoresFor(source, prefix, options, responseFormat = { type: "json_object" }) {
     const processor = new StructuredOutputProcessor(source, responseFormat, options);
-    const scores = new Tensor("float32", new Float32Array(source.tokens.length).fill(1), [1, source.tokens.length]);
+    const scores = logits(source.tokens.length);
     processor([encodeIds(prefix)], scores);
     return scores;
   }
@@ -158,8 +163,7 @@ describe("explicit thinking opt-out", () => {
   });
 
   it("falls back to the plain constraint for a malformed content field even with thinking enabled", () => {
-    const { fields } = gemmaTokenizer.response_template;
-    const malformed = { ...gemmaTokenizer, response_template: { ...gemmaTokenizer.response_template, fields: { ...fields, content: "text" } } };
+    const malformed = withTemplateFields(gemmaTokenizer, { content: "text" });
     const options = { enable_thinking: true };
     const plain = scoresFor(malformed, prompt, options);
     expect(plain.data).toEqual(scoresFor({ ...gemmaTokenizer, response_template: null }, prompt, options).data);
@@ -200,10 +204,7 @@ describe("explicit thinking opt-out", () => {
   });
 
   it("rejects a partial thinking-only opener before it can become a region", () => {
-    const source = {
-      ...gemmaTokenizer,
-      response_template: { ...gemmaTokenizer.response_template, fields: { ...gemmaTokenizer.response_template.fields, content: { open: "<final>", close: "</final>" } } },
-    };
+    const source = withTemplateFields(gemmaTokenizer, { content: { open: "<final>", close: "</final>" } });
     expect(() => scoresFor(source, prompt + "<|channel>th", { enable_thinking: false })).toThrow("prefills an unfinished thinking region");
   });
 
@@ -228,7 +229,7 @@ describe("explicit thinking opt-out", () => {
   });
 
   it("preserves an explicit content opener with thinking disabled", () => {
-    const source = { ...thinkingTokenizer, response_template: { ...thinkingTokenizer.response_template, fields: { ...thinkingTokenizer.response_template.fields, content: { open: "<final>", close: "</final>" } } } };
+    const source = withTemplateFields(thinkingTokenizer, { content: { open: "<final>", close: "</final>" } });
     const options = { enable_thinking: false };
     expect(isAllowed(scoresFor(source, "<assistant>", options), "<".charCodeAt(0))).toBe(true);
     const partial = scoresFor(source, "<assistant><fin", options);
@@ -240,9 +241,8 @@ describe("explicit thinking opt-out", () => {
   it("keeps the disabled state for subsequent generated tokens", () => {
     const processor = new StructuredOutputProcessor(gemmaTokenizer, { type: "json_object" }, { enable_thinking: false });
     const input = encodeIds(prompt);
-    const scores = () => new Tensor("float32", new Float32Array(gemmaTokenizer.tokens.length).fill(1), [1, gemmaTokenizer.tokens.length]);
-    processor([input], scores());
-    const next = scores();
+    processor([input], logits(gemmaTokenizer.tokens.length));
+    const next = logits(gemmaTokenizer.tokens.length);
     processor([[...input, BigInt("{".charCodeAt(0))]], next);
     expect(isAllowed(next, openerId)).toBe(false);
     expect(isAllowed(next, '"'.charCodeAt(0))).toBe(true);
@@ -262,9 +262,9 @@ describe("EOS and special-closer masks", () => {
   function scoresFor(pattern, text) {
     const processor = new StructuredOutputProcessor(source, { type: "regex", regex: pattern });
     const prompt = encodeIds("<assistant>");
-    const scores = new Tensor("float32", new Float32Array(259).fill(1), [1, 259]);
+    const scores = logits(source.tokens.length);
     processor([prompt], scores);
-    const after = new Tensor("float32", new Float32Array(259).fill(1), [1, 259]);
+    const after = logits(source.tokens.length);
     processor([[...prompt, ...encodeIds(text)]], after);
     return after;
   }
@@ -434,16 +434,7 @@ describe("StructuredOutputProcessor", () => {
   });
 
   it("waits for an explicit content opener after thinking", async () => {
-    const explicitContentTokenizer = {
-      ...thinkingTokenizer,
-      response_template: {
-        ...thinkingTokenizer.response_template,
-        fields: {
-          ...thinkingTokenizer.response_template.fields,
-          content: { open: "<final>", close: "</final>", content: "text" },
-        },
-      },
-    };
+    const explicitContentTokenizer = withTemplateFields(thinkingTokenizer, { content: { open: "<final>", close: "</final>", content: "text" } });
     const processor = new StructuredOutputProcessor(
       explicitContentTokenizer,
       {
@@ -691,16 +682,7 @@ describe("StructuredOutputProcessor", () => {
   });
 
   it("accepts a supported response-template thinking opener pattern", async () => {
-    const patternedTokenizer = {
-      ...thinkingTokenizer,
-      response_template: {
-        ...thinkingTokenizer.response_template,
-        fields: {
-          ...thinkingTokenizer.response_template.fields,
-          reasoning_content: { open_pattern: "<think>\\s*", close: "</think>", content: "text" },
-        },
-      },
-    };
+    const patternedTokenizer = withTemplateFields(thinkingTokenizer, { reasoning_content: { open_pattern: "<think>\\s*", close: "</think>", content: "text" } });
     const processor = new StructuredOutputProcessor(patternedTokenizer, { type: "regex", regex: "ok" }, { enable_thinking: true });
     const inputIds = await consume(processor, "<think>\nreasoning</think>ok");
     const final = logits();
@@ -720,13 +702,7 @@ describe("StructuredOutputProcessor", () => {
     const Processor = await processorWithFreshWarnings(name);
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const source = {
-        ...thinkingTokenizer,
-        response_template: {
-          ...thinkingTokenizer.response_template,
-          fields: { ...thinkingTokenizer.response_template.fields, ...fields },
-        },
-      };
+      const source = withTemplateFields(thinkingTokenizer, fields);
       const processor = new Processor(source, { type: "json_object" });
       const scores = logits();
       processor([[0n]], scores);
