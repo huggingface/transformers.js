@@ -934,12 +934,21 @@ describe("Response templates", () => {
       expect(events[1].field).toEqual("reasoning_content");
     });
 
-    it("prefix is truncated to the last anchor", () => {
-      const prompt = "<|im_start|>system\nA<|im_end|>\n" + "<|im_start|>user\nB<|im_end|>\n" + "<|im_start|>assistant\nEarlier reply<|im_end|>\n" + "<|im_start|>user\nFollowup<|im_end|>\n" + "<|im_start|>assistant\n<think>\n";
-      const parser = new ResponseParser(qwen3_template, { prefix: prompt });
-      expect(parser.initial_events.filter((e) => e.type === "region_open").map((e) => e.field)).toEqual(["reasoning_content"]);
-      parser.feed("done</think>");
-      expect(parser.finalize()[0]).toEqual({ role: "assistant", reasoning_content: "done" });
+    it.each([
+      [{ start_anchor: "<assistant>" }, "<assistant>", "<assistant>"],
+      [{ start_anchor: ["<assistant>", "<model>"] }, "<model>", "<assistant>"],
+      [{ start_anchor_pattern: "<assistant:[0-9]+>" }, "<assistant:1>", "<assistant:2>"],
+    ])("only replays regions after the last prefix anchor: %j", (anchor, first, last) => {
+      const template = { ...anchor, fields: { thought: { open: "<t>", close: "</t>" } } };
+      const prefix = `${first}<t>discarded history</t><user>next question${last}<t>current`;
+      const parser = new ResponseParser(template, { prefix });
+      expect(parser.initial_events).toEqual([
+        { type: "region_open", field: "thought" },
+        { type: "region_chunk", field: "thought", text: "current", dirty: false },
+      ]);
+      expect(parser.feed(" thought</")).toEqual([{ type: "region_chunk", field: "thought", text: " thought", dirty: false }]);
+      expect(parser.feed("t>")).toEqual([{ type: "region_close", field: "thought", value: "current thought" }]);
+      expect(parser.finalize()[0].thought).toBe("current thought");
     });
 
     it("rejects templates without an anchor at load time", () => {
