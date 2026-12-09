@@ -118,7 +118,8 @@ export class TranslationPipeline
             /** @type {import('../models/versormt/modeling_versormt.js').VersorMTForConditionalGeneration} */ (
                 this.model
             );
-        const generationOptions = model._prepareTranslationOptions(generation);
+        // Empty passages skip generate(), but their options must still be valid.
+        model._prepareTranslationOptions(generation);
         const languages = new Tensor('int64', BigInt64Array.from(indices, BigInt), [2]);
         const results = [];
         try {
@@ -133,7 +134,7 @@ export class TranslationPipeline
                     const input_ids = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]);
                     let output;
                     try {
-                        output = await model._generateTranslation(input_ids, languages, generationOptions);
+                        output = await model.generate({ ...generation, input_ids, languages });
                         [translation_text] = this.tokenizer.batch_decode(output, {
                             skip_special_tokens: true,
                             clean_up_tokenization_spaces: false,

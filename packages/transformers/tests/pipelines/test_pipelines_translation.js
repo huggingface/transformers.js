@@ -23,6 +23,13 @@ export default () => {
       await expect(pipe.model.forward({})).rejects.toThrow(/Use generate/);
     });
 
+    it("uses the model's generate override for each nonempty passage", async () => {
+      const generate = jest.spyOn(pipe.model, "generate").mockImplementation(async () => new Tensor("int64", [1n, 3n, 2n], [1, 3]));
+      expect(await pipe(["word", "", "word word"], { ...pair, max_new_tokens: 5 })).toEqual([{ translation_text: "word" }, { translation_text: "" }, { translation_text: "word" }]);
+      expect(generate).toHaveBeenCalledTimes(2);
+      for (const [options] of generate.mock.calls) expect(options.max_new_tokens).toBe(5);
+    });
+
     it("runs each nonempty passage separately, feeding back the same memory and growing FP16 cache", async () => {
       expect(pipe.model).toBeInstanceOf(VersorMTForConditionalGeneration);
       const { encoder, decoder } = pipe.model.sessions;
@@ -183,25 +190,11 @@ export default () => {
     });
   });
 
-  it(
-    "translates English to Polish with the published VersorMT model",
-    async () => {
-      const translate = await pipeline(PIPELINE_ID, "onnx-community/versorMT-EU10-ONNX", { dtype: "q4f16" });
-      try {
-        expect(await translate("Where is the train station?", { src_lang: "en", tgt_lang: "pl" })).toEqual([{ translation_text: "Gdzie jest stacja kolejowa?" }]);
-      } finally {
-        await translate.dispose();
-      }
-    },
-    MAX_TEST_EXECUTION_TIME,
-  );
-
-  const localModel = process.env.VERSORMT_MODEL_PATH;
-  (localModel ? describe : describe.skip)("VersorMT full-weight translation", () => {
+  describe("VersorMT full-weight translation", () => {
     it.each(["fp32", "q4", "q4f16"])(
       "matches the greedy references with %s",
       async (dtype) => {
-        const translate = await pipeline(PIPELINE_ID, localModel, { dtype, local_files_only: true });
+        const translate = await pipeline(PIPELINE_ID, "onnx-community/versorMT-EU10-ONNX", { dtype });
         const batchDecode = translate.tokenizer.batch_decode.bind(translate.tokenizer);
         let ids;
         const decode = jest.spyOn(translate.tokenizer, "batch_decode").mockImplementation((output, options) => {

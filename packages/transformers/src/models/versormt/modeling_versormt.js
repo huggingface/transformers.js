@@ -30,15 +30,6 @@ export class VersorMTForConditionalGeneration extends PreTrainedModel {
         throw new Error('VersorMT does not support a standalone forward pass. Use generate({ input_ids, languages }).');
     }
 
-    /**
-     * @param {{input_ids: Tensor, languages: Tensor} & VersorMTGenerationOptions} options
-     * One unpadded source sequence and its source/target language indices.
-     * @returns {Promise<Tensor>} Generated IDs, beginning with BOS.
-     */
-    async generate({ input_ids, languages, ...options }) {
-        return this._generateTranslation(input_ids, languages, this._prepareTranslationOptions(options));
-    }
-
     /** @param {VersorMTGenerationOptions} options */
     _prepareTranslationOptions({
         max_new_tokens,
@@ -64,16 +55,22 @@ export class VersorMTForConditionalGeneration extends PreTrainedModel {
                 ? integerOption('max_length', max_length ?? config.max_length, 1)
                 : 1 + integerOption('max_new_tokens', max_new_tokens, 0),
         );
-        const n = integerOption('no_repeat_ngram_size', no_repeat_ngram_size ?? config.decoding.no_repeat_ngram, 0);
-        return { length, processor: n ? new NoRepeatNGramLogitsProcessor(n) : null };
+        const ngramSize = integerOption(
+            'no_repeat_ngram_size',
+            no_repeat_ngram_size ?? config.decoding.no_repeat_ngram,
+            0,
+        );
+        return { length, ngramSize };
     }
 
     /**
-     * @param {Tensor} input_ids Unpadded source IDs.
-     * @param {Tensor} languages Source and target indices.
-     * @param {{length: number, processor: NoRepeatNGramLogitsProcessor|null}} options Validated decoding options.
+     * @param {{input_ids: Tensor, languages: Tensor} & VersorMTGenerationOptions} options
+     * One unpadded source sequence and its source/target language indices.
+     * @returns {Promise<Tensor>} Generated IDs, beginning with BOS.
      */
-    async _generateTranslation(input_ids, languages, { length, processor }) {
+    async generate({ input_ids, languages, ...options }) {
+        const { length, ngramSize } = this._prepareTranslationOptions(options);
+        const processor = ngramSize ? new NoRepeatNGramLogitsProcessor(ngramSize) : null;
         const {
             max_length: capacity,
             decoder_layers,
