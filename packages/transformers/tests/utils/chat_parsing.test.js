@@ -287,6 +287,10 @@ function* chunk_random(text, rng) {
 
 const f = (args) => [{ name: "f", arguments: args }];
 
+function* split_pairs(text) {
+  for (let split = 0; split <= text.length; ++split) yield [text.slice(0, split), text.slice(split)];
+}
+
 function stream_all(template, chunks, options = { prefix: "" }) {
   const parser = new ResponseParser(template, options);
   const events = [...parser.initial_events];
@@ -1339,11 +1343,8 @@ describe("Response templates", () => {
       const text = `Sure.\n<tool_call>{"name":"weather"}</tool_call>${suffix}<|im_end|>`;
       const expected = { role: "assistant", content: suffix.trim() || "Sure.", tool_calls: [{ name: "weather" }] };
       expect(parse_response(text, template, { prefix: "" })).toEqual(expected);
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        const events = [...parser.feed(text.slice(0, split)), ...parser.feed(text.slice(split))];
-        const [message, finalEvents] = parser.finalize();
-        events.push(...finalEvents);
+      for (const chunks of split_pairs(text)) {
+        const { message, events } = stream_all(template, chunks);
         expect(message).toEqual(expected);
         expect(events.filter((event) => event.type === "region_close" && event.field === "content").map((event) => event.value)).toEqual(["Sure.", suffix.trim()]);
       }
@@ -1374,12 +1375,7 @@ describe("Response templates", () => {
     ])("keeps %s independent of streaming splits", (_name, fields, text, expected) => {
       const template = template_with(fields);
       expect(parse_response(text, template, { prefix: "" })).toEqual(expected);
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        parser.feed(text.slice(0, split));
-        parser.feed(text.slice(split));
-        expect(parser.finalize()[0]).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
       const parser = new ResponseParser(template, { prefix: "" });
       for (const character of text) parser.feed(character);
       expect(parser.finalize()[0]).toEqual(expected);
@@ -1388,12 +1384,7 @@ describe("Response templates", () => {
     it.each(["<x>hiEND", "<x>hiENDX", "<x>hiENDXQtail"])("commits a shorter delimiter once its longer alternative ends or fails: %j", (text) => {
       const template = template_with({ x: { open: "<x>", close: ["END", "ENDXY"] }, content: {} });
       const expected = parse_response(text, template, { prefix: "" });
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        parser.feed(text.slice(0, split));
-        parser.feed(text.slice(split));
-        expect(parser.finalize()[0]).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
     });
 
     it("merges closing captures with opening captures, with closing captures taking precedence", () => {
@@ -1401,12 +1392,7 @@ describe("Response templates", () => {
       const text = "<item:first>body</done>";
       const expected = { role: "assistant", item: { tag: "done", id: "first", body: "body" } };
       expect(parse_response(text, template, { prefix: "" })).toEqual(expected);
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        parser.feed(text.slice(0, split));
-        parser.feed(text.slice(split));
-        expect(parser.finalize()[0]).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
     });
 
     it("uses closing captures for implicit regions without leaking them across repeated regions", () => {
@@ -1424,11 +1410,11 @@ describe("Response templates", () => {
       const marker = close_pattern.startsWith("END") ? "END" : "";
       const text = `<item>hello${marker}\nworld${marker}`;
       const expected = parse_response(text, template, { prefix: "" });
-      for (let split = 0; split <= text.length; ++split) {
+      for (const [first, second] of split_pairs(text)) {
         const parser = new ResponseParser(template, { prefix: "" });
-        const events = parser.feed(text.slice(0, split));
+        const events = parser.feed(first);
         expect(events.some((e) => e.type === "region_close")).toBe(false);
-        parser.feed(text.slice(split));
+        expect(parser.feed(second).some((e) => e.type === "region_close")).toBe(false);
         expect(parser.finalize()[0]).toEqual(expected);
       }
     });
@@ -1439,9 +1425,7 @@ describe("Response templates", () => {
       const text = "<i>\nhello</i>";
       const expected = parse_response(text, template, { prefix: "" });
       expect(expected.item).toEqual({ tag: "", body: "hello" });
-      for (let split = 0; split <= text.length; ++split) {
-        expect(stream_all(template, [text.slice(0, split), text.slice(split)]).message).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
     });
 
     it("does not delay a lookahead-only closer that already has its following text", () => {
