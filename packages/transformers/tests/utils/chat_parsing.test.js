@@ -980,6 +980,7 @@ describe("Response templates", () => {
     it.each([
       [{ start_anchor: "<assistant>" }, "<assistant>", "<assistant>"],
       [{ start_anchor: ["<assistant>", "<model>"] }, "<model>", "<assistant>"],
+      [{ start_anchor: ["<assistant>", "<model>"] }, "<assistant>", "<model>"],
       [{ start_anchor_pattern: "<assistant:[0-9]+>" }, "<assistant:1>", "<assistant:2>"],
     ])("only replays regions after the last prefix anchor: %j", (anchor, first, last) => {
       const template = { ...anchor, fields: { thought: { open: "<t>", close: "</t>" } } };
