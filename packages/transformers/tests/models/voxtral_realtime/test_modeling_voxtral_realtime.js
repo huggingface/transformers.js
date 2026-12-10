@@ -365,8 +365,9 @@ export default () => {
         });
         try {
           expect(dict.sequences.tolist()[0].slice(prompt_len)).toEqual(generated);
-          // The last step that had audio is the last one that advanced the cache.
-          expect(dict.past_key_values).toBeDefined();
+          // The last generated token is never fed back, so the cache covers
+          // every position except that one: prompt + generated - 1.
+          expect(dict.past_key_values.get_seq_length()).toBe(prompt_len + generated.length - 1);
         } finally {
           await dict.past_key_values?.dispose();
         }
