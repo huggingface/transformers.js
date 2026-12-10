@@ -614,17 +614,17 @@ describe("Streamers", () => {
       expect(chunks.join("")).toBe("hello world");
     });
 
-    it("pushes each generated row once and emits completed words before end", async () => {
+    it("calls step once per generated row and emits completed words before end", async () => {
       const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
       const rows = [];
-      const createStream = tokenizer._tokenizer.createDecodeStream.bind(tokenizer._tokenizer);
-      tokenizer._tokenizer.createDecodeStream = (options) => {
+      const createStream = tokenizer._tokenizer.decode_stream.bind(tokenizer._tokenizer);
+      tokenizer._tokenizer.decode_stream = (options) => {
         const stream = createStream(options);
         return {
-          ...stream,
-          push(ids) {
+          finish: () => stream.finish(),
+          step(ids) {
             rows.push([...ids]);
-            return stream.push(ids);
+            return stream.step(ids);
           },
         };
       };
@@ -657,6 +657,28 @@ describe("Streamers", () => {
       const afterWorld = chunks.splice(0);
       streamer.end();
       expect([afterPads, afterWorld, chunks]).toEqual([[], ["hello "], ["world"]]);
+    });
+
+    it("flushes withheld text before a visible special token and resumes decoding", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, skip_special_tokens: false, decode_kwargs: { clean_up_tokenization_spaces: true }, callback_function: (text) => chunks.push(text) });
+      const encode = (text) => tokenizer.encode(text, { add_special_tokens: false }).map(BigInt);
+      streamer.put([[0n]]);
+      streamer.put([encode("hello ")]);
+      expect(chunks).toEqual([]);
+      streamer.put([[BigInt(tokenizer.eos_token_id)]]);
+      expect(chunks).toEqual(["hello ", tokenizer.eos_token]);
+      streamer.put([encode("again")]);
+      streamer.end();
+      expect(chunks.at(-1)).toBe("again");
+    });
+
+    it.each(["decode", "decode_single"])("respects a custom tokenizer %s", async (method) => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const decode = tokenizer[method].bind(tokenizer);
+      tokenizer[method] = (...args) => decode(...args).toUpperCase();
+      expect(stream(tokenizer, "hello world", { skip_prompt: true })).toEqual(["HELLO ", "WORLD"]);
     });
 
     it("preserves callback timing across a restart, split bytes, flushes, and reuse", async () => {

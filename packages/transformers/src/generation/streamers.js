@@ -75,8 +75,7 @@ function createDecodeStream(tokenizer, options) {
     ) {
         return null;
     }
-    const stream = tokenizer._tokenizer.createDecodeStream(options);
-    return stream.incremental ? stream : null;
+    return tokenizer._tokenizer.decode_stream(options);
 }
 
 const wordStartMarkers = new WeakMap();
@@ -216,7 +215,7 @@ export class TextStreamer extends BaseStreamer {
                 this.on_finalized_text(this.tokenizer.decode(tokens, this.decode_kwargs), false);
                 return;
             }
-            const delta = state.stream.push(tokens);
+            const delta = state.stream.step(tokens);
             let printable_text = '';
             if (delta.endsWith('\n') || (delta && is_chinese_char(delta.charCodeAt(delta.length - 1)))) {
                 printable_text = state.pending + delta;
