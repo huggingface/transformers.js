@@ -20,7 +20,14 @@
  * @module generation/streamers
  */
 
-import { mergeArrays } from '../utils/core.js';
+import {
+    ByteFallbackDecoder,
+    FuseDecoder,
+    ReplaceDecoder,
+    SequenceDecoder,
+    StripDecoder,
+} from '@huggingface/tokenizers';
+import { PreTrainedTokenizer } from '../tokenization_utils.js';
 import { apis } from '../env.js';
 
 const is_chinese_char = (cp) =>
@@ -32,6 +39,89 @@ const is_chinese_char = (cp) =>
     (cp >= 0x2b820 && cp <= 0x2ceaf) ||
     (cp >= 0xf900 && cp <= 0xfaff) ||
     (cp >= 0x2f800 && cp <= 0x2fa1f);
+
+// The SentencePiece byte-fallback sequence can restart at a word-start token.
+// It strips the leading space when restarted.
+function wordStartMarker(tokenizer, options) {
+    const decoder = tokenizer._tokenizer?.decoder;
+    if (
+        !decoder ||
+        decoder.end_of_word_suffix ||
+        tokenizer.decode !== PreTrainedTokenizer.prototype.decode ||
+        tokenizer.decode_single !== PreTrainedTokenizer.prototype.decode_single ||
+        (options.clean_up_tokenization_spaces ?? tokenizer._tokenizerConfig?.clean_up_tokenization_spaces) !== false
+    ) {
+        return null;
+    }
+    if (!(decoder instanceof SequenceDecoder) || decoder.decoders.length !== 4) return null;
+    const [replace, bytes, fuse, strip] = decoder.decoders;
+    return replace instanceof ReplaceDecoder &&
+        replace.pattern?.source === '▁' &&
+        replace.config.content === ' ' &&
+        bytes instanceof ByteFallbackDecoder &&
+        fuse instanceof FuseDecoder &&
+        strip instanceof StripDecoder &&
+        strip.content === ' ' &&
+        strip.start === 1 &&
+        strip.stop === 0
+        ? '▁'
+        : null;
+}
+
+function createDecodeStream(tokenizer, options) {
+    if (
+        tokenizer.decode !== PreTrainedTokenizer.prototype.decode ||
+        tokenizer.decode_single !== PreTrainedTokenizer.prototype.decode_single
+    ) {
+        return null;
+    }
+    const stream = tokenizer._tokenizer.createDecodeStream(options);
+    return stream.incremental ? stream : null;
+}
+
+const wordStartMarkers = new WeakMap();
+const decodeStreams = new WeakMap();
+
+function finishDecodeStream(streamer, state) {
+    const text = state.pending + state.stream.finish();
+    state.pending = '';
+    state.stream = createDecodeStream(streamer.tokenizer, streamer.decode_kwargs);
+    return text;
+}
+
+function lastPrintableSpace(text, streamer) {
+    const clean_up =
+        streamer.decode_kwargs.clean_up_tokenization_spaces ??
+        streamer.tokenizer.config?.clean_up_tokenization_spaces ??
+        true;
+    if (!clean_up) return text.lastIndexOf(' ');
+
+    // An incomplete UTF-8 character can still disappear (e.g. a split BOM).
+    if (text.endsWith('\uFFFD')) text = text.slice(0, -1);
+
+    // Adjacent spaces and apostrophes may disappear in chained cleanup.
+    for (let i = text.lastIndexOf(' '); i >= 0; i = text.lastIndexOf(' ', i - 1)) {
+        // A spaced apostrophe can consume one preceding space, then a contraction
+        // can consume one more. Earlier spaces in the run are safe to deliver.
+        if (text.startsWith('   ', i)) return i;
+        if (text[i + 1] === "'") {
+            // A bare quote can still form a contraction. Once another character
+            // arrives, only 'v and 'r can still grow into 've and 're.
+            const afterQuote = text[i + 2];
+            const partialContraction = (afterQuote === 'v' || afterQuote === 'r') && i + 3 === text.length;
+            if (afterQuote && afterQuote !== ' ' && !partialContraction) return i;
+        } else if (text[i + 1] === 'n') {
+            // Cleanup can form "n't" directly or first turn "n ' t" into "n't".
+            // Once neither continuation is possible (as in "n'est"), the space is stable.
+            const suffix = text.slice(i + 1);
+            if (!"n't".startsWith(suffix) && !"n ' t".startsWith(suffix)) return i;
+        } else if (text[i + 1] && text[i + 1] !== ' ') {
+            return i;
+        }
+        if (i === 0) break;
+    }
+    return -1;
+}
 
 /**
  * Abstract base class for output streamers.
@@ -86,6 +176,9 @@ export class TextStreamer extends BaseStreamer {
         this.callback_function = callback_function ?? stdout_write;
         this.token_callback_function = token_callback_function;
         this.decode_kwargs = { skip_special_tokens, ...decode_kwargs, ...kwargs };
+        const stream = createDecodeStream(tokenizer, this.decode_kwargs);
+        if (stream) decodeStreams.set(this, { stream, pending: '' });
+        else wordStartMarkers.set(this, wordStartMarker(tokenizer, this.decode_kwargs));
 
         // variables used in the streaming process
         this.token_cache = [];
@@ -114,6 +207,33 @@ export class TextStreamer extends BaseStreamer {
         const tokens = value[0];
         this.token_callback_function?.(tokens);
 
+        const state = decodeStreams.get(this);
+        if (state) {
+            const special = tokens.length === 1 && this.special_ids.has(tokens[0]);
+            if (special && this.decode_kwargs.skip_special_tokens) return;
+            if (is_prompt || special) {
+                if (special && !is_prompt) this.on_finalized_text(finishDecodeStream(this, state), false);
+                this.on_finalized_text(this.tokenizer.decode(tokens, this.decode_kwargs), false);
+                return;
+            }
+            const delta = state.stream.push(tokens);
+            let printable_text = '';
+            if (delta.endsWith('\n') || (delta && is_chinese_char(delta.charCodeAt(delta.length - 1)))) {
+                printable_text = state.pending + delta;
+                state.pending = '';
+            } else {
+                const boundary = delta.lastIndexOf(' ') + 1;
+                if (boundary) {
+                    printable_text = state.pending + delta.slice(0, boundary);
+                    state.pending = delta.slice(boundary);
+                } else {
+                    state.pending += delta;
+                }
+            }
+            this.on_finalized_text(printable_text, false);
+            return;
+        }
+
         // Handle special tokens: flush any existing text, then print or skip them
         if (tokens.length === 1 && this.special_ids.has(tokens[0])) {
             if (this.decode_kwargs.skip_special_tokens) return;
@@ -132,8 +252,9 @@ export class TextStreamer extends BaseStreamer {
             return;
         }
 
-        // Add the new token to the cache and decodes the entire thing.
-        this.token_cache = mergeArrays(this.token_cache, tokens);
+        for (const token of tokens) {
+            this.token_cache.push(token);
+        }
         const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
 
         let printable_text;
@@ -149,8 +270,23 @@ export class TextStreamer extends BaseStreamer {
         } else {
             // Otherwise, prints until the last space char (simple heuristic to avoid printing incomplete words,
             // which may change with the subsequent token -- there are probably smarter ways to do this!)
-            printable_text = text.slice(this.print_len, text.lastIndexOf(' ') + 1);
+            printable_text = text.slice(this.print_len, lastPrintableSpace(text, this) + 1);
             this.print_len += printable_text.length;
+
+            // A singleton that advanced the word boundary wasn't filtered. An
+            // ASCII word with its own leading space terminates any preceding
+            // byte run, so later bytes cannot change the already emitted prefix.
+            // Keep the word's ID: even a long row of invisible tokens must not
+            // reset decoder context. Otherwise continue decoding the cache.
+            const marker = wordStartMarkers.get(this);
+            if (marker && printable_text && tokens.length === 1 && this.token_cache.length > 1) {
+                const piece = this.tokenizer._tokenizer.id_to_token(Number(tokens[0]));
+                const word = piece?.slice(1);
+                if (piece?.startsWith(marker) && /^[A-Za-z]+$/.test(word) && text.endsWith(' ' + word)) {
+                    this.token_cache = [tokens[0]];
+                    this.print_len = 0;
+                }
+            }
         }
 
         this.on_finalized_text(printable_text, false);
@@ -161,7 +297,10 @@ export class TextStreamer extends BaseStreamer {
      */
     end() {
         let printable_text;
-        if (this.token_cache.length > 0) {
+        const state = decodeStreams.get(this);
+        if (state) {
+            printable_text = finishDecodeStream(this, state);
+        } else if (this.token_cache.length > 0) {
             const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
             printable_text = text.slice(this.print_len);
             this.token_cache = [];

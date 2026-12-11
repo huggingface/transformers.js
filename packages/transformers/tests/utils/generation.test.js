@@ -1,3 +1,4 @@
+import { WordPieceDecoder } from "@huggingface/tokenizers";
 import {
   // Models
   AutoModelForSeq2SeqLM,
@@ -241,6 +242,52 @@ describe("Generation parameters", () => {
 });
 
 describe("Streamers", () => {
+  describe("clean_up_tokenization_spaces", () => {
+    const stream = async (model_id, text, options = {}) => {
+      const tokenizer = await AutoTokenizer.from_pretrained(model_id);
+      const ids = tokenizer.encode(text, { add_special_tokens: false });
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (x) => chunks.push(x), ...options });
+      streamer.put([[0n]]); // prompt (skipped)
+      for (const id of ids) {
+        streamer.put([[BigInt(id)]]);
+      }
+      streamer.end();
+      return { chunks, decoded: tokenizer.decode(ids, options.decode_kwargs) };
+    };
+
+    it(
+      "keeps apostrophes (WordPiece)",
+      async () => {
+        const { chunks, decoded } = await stream("Xenova/bert-base-uncased", "I don't know, it's what we've got.");
+        expect(chunks).toEqual(["i ", "don't ", "know, ", "it's ", "what ", "we've ", "got."]);
+        expect(chunks.join("")).toEqual(decoded);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "keeps opening quotes (BPE)",
+      async () => {
+        const { chunks, decoded } = await stream("Xenova/gpt2", "He said 'so what' to me.");
+        expect(chunks.join("")).toEqual(decoded);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "does not hold back text when disabled",
+      async () => {
+        const { chunks, decoded } = await stream("Xenova/gpt2", "He said 'so what' to me.", {
+          decode_kwargs: { clean_up_tokenization_spaces: false },
+        });
+        expect(chunks).toEqual(["He ", "said ", "'so ", "what' ", "to ", "me."]);
+        expect(chunks.join("")).toEqual(decoded);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+  });
+
   describe("decoder-only (Llama)", () => {
     const model_id = "hf-internal-testing/tiny-random-LlamaForCausalLM";
     let model, tokenizer;
@@ -475,6 +522,222 @@ describe("Streamers", () => {
         "A",
       ];
       expect(chunks).toEqual(TARGET);
+    });
+  });
+
+  describe("incremental decoding", () => {
+    it("streams padding while retaining the two spaces a contraction can remove", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const options = { clean_up_tokenization_spaces: true };
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => chunks.push(chunk) });
+      const padding = [1827n, ...Array(16).fill(35n)]; // "say" followed by spaces
+      const tail = [42n, 35n, 118n]; // "' s"
+      streamer.put([[0n]]);
+      for (const id of padding) streamer.put([[id]]);
+      expect(chunks.join("")).toBe("say" + " ".repeat(14));
+      for (const id of tail) streamer.put([[id]]);
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode([...padding, ...tail], options));
+    });
+
+    it.each([
+      ["il n'est", [980n, 302n, 29915n, 342n], ["", "", "", "il "]],
+      ["they n't", [896n, 302n, 29915n, 29873n], ["", "", "", ""]],
+      ["say n n n", [1827n, 302n, 302n, 302n], ["", "", "say ", "say n "]],
+    ])("releases only established word boundaries in %s", async (_, ids, prefixes) => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const options = { clean_up_tokenization_spaces: true };
+      let emitted = "";
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => (emitted += chunk) });
+      streamer.put([[0n]]);
+      for (const [i, id] of ids.entries()) {
+        streamer.put([[id]]);
+        expect(emitted).toBe(prefixes[i]);
+      }
+      streamer.end();
+      expect(emitted).toBe(tokenizer.decode(ids, options));
+    });
+
+    it.each(["hello 😀 😀 😀", "code = { [ (", "say 'one' 'two' 'three'", "hello 'quoted'", "press 'x' 'y' 'z'", "say '1' '2' '3'", "say '😀' '🎉'"])("streams completed words before end in %s", async (text) => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const chunks = [];
+      const options = { clean_up_tokenization_spaces: true };
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => chunks.push(chunk) });
+      const ids = tokenizer.encode(text, { add_special_tokens: false });
+      streamer.put([[0n]]);
+      for (const id of ids) streamer.put([[BigInt(id)]]);
+      expect(chunks.join("")).toBe(text.slice(0, text.lastIndexOf(" ") + 1));
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode(ids, options));
+    });
+
+    it("delivers words before end for a custom ByteLevel text decoder", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      class CustomTextDecoder extends TextDecoder {}
+      tokenizer._tokenizer.decoder.text_decoder = new CustomTextDecoder();
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[0n]]);
+      for (const id of tokenizer.encode("hello world", { add_special_tokens: false })) streamer.put([[BigInt(id)]]);
+      expect(chunks).toEqual(["hello "]);
+      streamer.end();
+      expect(chunks.join("")).toBe("hello world");
+    });
+
+    it.each([
+      ["consecutive spaces before an apostrophe", [940n, 35n, 35n, 42n, 35n, 118n]],
+      ["a partial 've contraction", [940n, 35n, 42n, 121n, 104n]],
+      ["a partial 're contraction", [940n, 35n, 42n, 117n, 104n]],
+      ["a split UTF-8 BOM before a period", [940n, 29871n, 242n, 190n, 194n, 29889n]],
+    ])("withholds spaces that Llama cleanup can still remove: %s", async (_, ids) => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+      const chunks = [];
+      const options = { clean_up_tokenization_spaces: true };
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, decode_kwargs: options, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[0n]]);
+      for (const id of ids) streamer.put([[id]]);
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode(ids, options));
+    });
+
+    it("delivers words before end for an inherited WordPiece decoder", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/bert-base-uncased");
+      class CustomWordPiece extends WordPieceDecoder {}
+      Object.setPrototypeOf(tokenizer._tokenizer.decoder, CustomWordPiece.prototype);
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[101n]]);
+      streamer.put([[7592n, 2088n]]);
+      expect(chunks).toEqual(["hello "]);
+      streamer.end();
+      expect(chunks.join("")).toBe("hello world");
+    });
+
+    it("pushes each generated row once and emits completed words before end", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const rows = [];
+      const createStream = tokenizer._tokenizer.createDecodeStream.bind(tokenizer._tokenizer);
+      tokenizer._tokenizer.createDecodeStream = (options) => {
+        const stream = createStream(options);
+        return {
+          ...stream,
+          push(ids) {
+            rows.push([...ids]);
+            return stream.push(ids);
+          },
+        };
+      };
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (text) => chunks.push(text) });
+      const encode = (text) => tokenizer.encode(text, { add_special_tokens: false }).map(BigInt);
+      const first = encode("He's now");
+      const second = encode(" working");
+      streamer.put([[0n]]);
+      streamer.put([first]);
+      streamer.put([second]);
+      expect(chunks.join("")).toBe("He's now ");
+      streamer.end();
+      expect(chunks.join("")).toBe(tokenizer.decode([...first, ...second]));
+      expect(rows).toEqual([first, second]);
+    });
+
+    it("retains the BERT word boundary across filtered tokens in one row", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/bert-base-uncased");
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, {
+        skip_prompt: true,
+        skip_special_tokens: true,
+        callback_function: (text) => chunks.push(text),
+      });
+      streamer.put([[101n]]);
+      streamer.put([[7592n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n]]);
+      const afterPads = chunks.splice(0);
+      streamer.put([[2088n]]);
+      const afterWorld = chunks.splice(0);
+      streamer.end();
+      expect([afterPads, afterWorld, chunks]).toEqual([[], ["hello "], ["world"]]);
+    });
+
+    it("preserves callback timing across a restart, split bytes, flushes, and reuse", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, {
+        callback_function: (text) => chunks.push(text),
+        decode_kwargs: { clean_up_tokenization_spaces: false },
+      });
+      const encode = (text) => tokenizer.encode(text, { add_special_tokens: false }).map(BigInt);
+      const bytes = encode("😀");
+      const special = BigInt(tokenizer.eos_token_id);
+      const calls = [
+        [encode("prompt"), ["prompt"]],
+        [encode("hello"), []],
+        [encode(" world"), ["hello "]],
+        [Array(32).fill(special), []],
+        [bytes.slice(0, -1), []],
+        [bytes.slice(-1), []],
+        [encode(" �"), ["world😀 "]],
+        [encode("中"), ["�中"]],
+        [encode("\n"), ["\n"]],
+        [encode("again"), []],
+        [null, ["again"]],
+        [encode("new prompt"), ["new prompt"]],
+        [null, []],
+      ];
+      for (const [row, expected] of calls) {
+        if (row === null) streamer.end();
+        else streamer.put([row]);
+        expect(chunks.splice(0)).toEqual(expected);
+      }
+    });
+
+    const stream = (tokenizer, text, options = {}) => {
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { callback_function: (x) => chunks.push(x), ...options });
+      streamer.put([[0n]]); // Prompt
+      for (const id of tokenizer.encode(text, { add_special_tokens: false })) {
+        streamer.put([[BigInt(id)]]);
+      }
+      streamer.end();
+      return chunks;
+    };
+
+    it("does not decode the whole line for every token", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
+
+      let total = 0;
+      let longest = 0;
+      const decode = tokenizer._tokenizer.decode.bind(tokenizer._tokenizer);
+      tokenizer._tokenizer.decode = (token_ids, ...args) => {
+        total += token_ids.length;
+        longest = Math.max(longest, token_ids.length);
+        return decode(token_ids, ...args);
+      };
+
+      const text = Array(100).fill("The quick brown fox jumps over the lazy dog").join(" ");
+      const length = tokenizer.encode(text, { add_special_tokens: false }).length;
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (chunk) => chunks.push(chunk) });
+      streamer.put([[0n]]);
+      for (const id of tokenizer.encode(text, { add_special_tokens: false })) streamer.put([[BigInt(id)]]);
+      expect(chunks.join("")).toBe(text.slice(0, text.lastIndexOf(" ") + 1));
+      streamer.end();
+
+      expect(chunks.join("")).toEqual(text);
+      expect(total).toBeLessThan(length * 10);
+      expect(longest).toBeLessThan(length / 10);
+    });
+
+    it("characters split across multiple tokens", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+      const chunks = stream(tokenizer, "Emoji 😀🎉 café 中文 done", { skip_prompt: true });
+      expect(chunks).toEqual(["Emoji ", "😀🎉 ", "café 中", "文", " ", "done"]);
+    });
+
+    it("tokenizer with clean_up_tokenization_spaces", async () => {
+      const tokenizer = await AutoTokenizer.from_pretrained("Xenova/t5-small");
+      const chunks = stream(tokenizer, "I don't think it's ok", { skip_prompt: true });
+      expect(chunks).toEqual(["I ", "don't ", "think ", "it's ", "ok"]);
     });
   });
 });
