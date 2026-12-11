@@ -4,8 +4,9 @@ import { compile_pattern, search } from "../../src/utils/chat_parsing/regex.js";
 import { readFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 
-// Portable input/output fixtures for the same strict grammar in Python and JavaScript.
+// Verbatim transformers fixture: tests/fixtures/chat_parsing/python_call_list.json at 59f21e46.
 const pythonCallListFixtures = JSON.parse(await readFile(new URL("../fixtures/python_call_list.json", import.meta.url), "utf8"));
+const jsCallListFixtures = JSON.parse(await readFile(new URL("../fixtures/python_call_list_js.json", import.meta.url), "utf8"));
 
 const parse_content = (text, name, args) => CONTENT_PARSERS[name](text, args);
 
@@ -286,6 +287,10 @@ function* chunk_random(text, rng) {
 
 const f = (args) => [{ name: "f", arguments: args }];
 
+function* split_pairs(text) {
+  for (let split = 0; split <= text.length; ++split) yield [text.slice(0, split), text.slice(split)];
+}
+
 function stream_all(template, chunks, options = { prefix: "" }) {
   const parser = new ResponseParser(template, options);
   const events = [...parser.initial_events];
@@ -511,14 +516,14 @@ describe("Response templates", () => {
       expect(parse_response("It is sunny.<|end_of_text|>", granite33_template, { prefix: "" })).toEqual({ role: "assistant", content: "It is sunny." });
     });
 
-    it.each(pythonCallListFixtures.accepted)("accepts strict python-call-list fixture: $input", ({ input, expected }) => {
+    it.each([...pythonCallListFixtures.accepted, ...jsCallListFixtures.accepted])("accepts strict python-call-list fixture: $input", ({ input, output }) => {
       // Compare numbers by value across languages, including JS's serialization of negative zero.
       const normalize = (value) => JSON.parse(JSON.stringify(value));
-      expect(normalize(parse_content(input, "python-call-list", {}))).toEqual(normalize(expected));
+      expect(normalize(parse_content(input, "python-call-list", {}))).toEqual(normalize(output));
     });
 
-    it.each(pythonCallListFixtures.rejected)("rejects strict python-call-list fixture: $input", ({ input, error }) => {
-      expect(() => parse_content(input, "python-call-list", {})).toThrow(error ?? "python-call-list");
+    it.each([...pythonCallListFixtures.rejected, ...jsCallListFixtures.rejected])("rejects strict python-call-list fixture: $input", ({ input, reason }) => {
+      expect(() => parse_content(input, "python-call-list", {})).toThrow(reason === "positional arguments" ? reason : "python-call-list");
     });
 
     it.each(["list", "dict", "mixed"])("limits %s values to 100 levels, excluding the call list and parentheses", (kind) => {
@@ -697,6 +702,8 @@ describe("Response templates", () => {
 
     it("rejects invalid templates", () => {
       const template = (fields, extra = {}) => ({ defaults: { role: "assistant" }, start_anchor: "<|assistant|>", fields, ...extra });
+      expect(() => parse_response("", template({ content: {} }, { unexpected: true }), { prefix: "" })).toThrow('Unknown keys in response_template: ["unexpected"]');
+      expect(() => parse_response("", template({ content: { unexpected: true } }), { prefix: "" })).toThrow('Field \'content\': unknown keys ["unexpected"]');
       expect(() => parse_response("[hi]", template({ x: { open: "[", close: "]", content: "not-a-real-parser" } }))).toThrow("unknown content parser");
       expect(() => parse_response("hello", template({ content: { content: "text" } }, { version: 2 }))).toThrow("version");
       expect(() => parse_response("hello", template({ a: { content: "text" }, b: { content: "text" } }))).toThrow("At most one field");
@@ -705,6 +712,43 @@ describe("Response templates", () => {
       for (const open_pattern of [null, 123, {}, true]) {
         expect(() => parse_response("<x>hi</x>", template({ x: { open_pattern, close: "</x>" } }))).toThrow("'open_pattern' must be a string");
       }
+    });
+
+    describe("Beam assistant channel headers", () => {
+      const assistant = "<|start|>assistant";
+      const analysis = "<|channel|>analysis<|message|>";
+      const toolHeader = `${assistant} to=get_weather<|channel|>analysis <|constrain|>xml<|message|>`;
+      const template = {
+        defaults: { role: "assistant" },
+        start_anchor_pattern: String.raw`<\|start\|>assistant`,
+        fields: {
+          thinking: { open: analysis, close: [`<|end|>${assistant}`, `<|constrain|>${assistant}`, assistant] },
+          content: { open: "<|channel|>final<|message|>", close: ["<|return|>", "<|end|>", "<|call|>"] },
+          tool_calls: {
+            open_pattern: String.raw` to=(?P<name>[^\s<]+)<\|channel\|>analysis <\|constrain\|>xml<\|message\|>`,
+            close: [`<|end|>${assistant}`, "<|call|>"],
+            repeats: true,
+            content: "xml-inline",
+            content_args: { tag_pattern: String.raw`<rfl:parameter name="(?P<key>[^"]+)">\n(?P<value>.*?)\n(?:</rfl:parameter>|(?=<rfl:parameter name="))`, value_parser: { name: "text", args: { strip: false } } },
+            transform: { type: "function", function: { name: "{name}", arguments: "{content}" } },
+          },
+        },
+      };
+      it("extracts repeated calls from reopened channels and ends an unclosed parameter at the next one", () => {
+        const tools = [{ type: "function", function: { name: "get_weather", parameters: { type: "object", properties: { city: { type: "string" }, days: { type: "integer" } } } } }];
+        const days = '<rfl:parameter name="days">\n3\n</rfl:parameter>';
+        const text = `${analysis}Checking.<|end|>${toolHeader}<rfl:parameter name="city">\nParis\n</rfl:parameter>\n${days}<|end|>${toolHeader}<rfl:parameter name="city">\nNew York\n${days}<|call|>`;
+        expect(parse_response(text, template, { prefix: `<|start|>user<|message|>Weather?<|end|>${assistant}`, tools })).toEqual({
+          role: "assistant",
+          thinking: "Checking.",
+          tool_calls: ["Paris", "New York"].map((city) => ({ type: "function", function: { name: "get_weather", arguments: { city, days: 3 } } })),
+        });
+      });
+      it("starts a new final answer after a tool result in the prompt", () => {
+        const prefix = `${assistant}${analysis}Checking.<|end|>${toolHeader}<rfl:parameter name="city">\nParis\n</rfl:parameter><|call|><|start|>get_weather to=assistant${analysis}sunny<|end|>${assistant}`;
+        const text = `${analysis}The tool says sunny.<|end|>${assistant}<|channel|>final<|message|>Sunny in Paris.<|return|>`;
+        expect(parse_response(text, template, { prefix })).toEqual({ role: "assistant", thinking: "The tool says sunny.", content: "Sunny in Paris." });
+      });
     });
 
     it("literal list open and close", () => {
@@ -820,19 +864,21 @@ describe("Response templates", () => {
     });
 
     it("streams text regions as they are generated", () => {
-      // Every character of a text region is emitted as soon as it can no longer be part of a delimiter.
-      const [, template, text] = STREAMING_FIXTURES[0];
-      const { events } = stream_all(template, chunk_fixed(text, 1));
-      const chunks = (field) =>
-        events
-          .filter((e) => e.type === "region_chunk" && e.field === field)
-          .map((e) => e.text)
-          .join("");
-      expect(chunks("reasoning_content")).toEqual("I should call a tool.");
-      expect(events.find((e) => e.type === "region_close" && e.field === "reasoning_content").value).toEqual("I should call a tool.");
-      // `tool_calls` is json → dirty chunks stream the raw body, parsed value on close.
-      expect(chunks("tool_calls")).toEqual('[{"tool_call_id": "0", "tool_name": "simple_tool", "parameters": {"a": 1}}]');
-      expect(new Set(events.filter((e) => e.type === "region_chunk").map((e) => `${e.field}:${e.dirty}`))).toEqual(new Set(["reasoning_content:false", "tool_calls:true"]));
+      const parser = new ResponseParser(cohere_template, { prefix: "" });
+      expect(parser.feed("<|START_THINKING|>I should call a tool.")).toEqual([
+        { type: "region_open", field: "reasoning_content" },
+        { type: "region_chunk", field: "reasoning_content", text: "I should call a tool.", dirty: false },
+      ]);
+      expect(parser.feed("<|END_THINKING|><|START_ACTION|>")).toEqual([
+        { type: "region_close", field: "reasoning_content", value: "I should call a tool." },
+        { type: "region_open", field: "tool_calls" },
+      ]);
+      for (const text of ['[{"tool_name":"simple_tool",', '"parameters":{"a":1}}]']) {
+        expect(parser.feed(text)).toEqual([{ type: "region_chunk", field: "tool_calls", text, dirty: true }]);
+      }
+      const calls = [{ type: "function", function: { name: "simple_tool", arguments: { a: 1 } } }];
+      expect(parser.feed("<|END_ACTION|>")).toEqual([{ type: "region_close", field: "tool_calls", value: calls }]);
+      expect(parser.finalize()).toEqual([{ role: "assistant", reasoning_content: "I should call a tool.", tool_calls: calls }, []]);
     });
 
     it("marks structured regions as dirty", () => {
@@ -933,12 +979,22 @@ describe("Response templates", () => {
       expect(events[1].field).toEqual("reasoning_content");
     });
 
-    it("prefix is truncated to the last anchor", () => {
-      const prompt = "<|im_start|>system\nA<|im_end|>\n" + "<|im_start|>user\nB<|im_end|>\n" + "<|im_start|>assistant\nEarlier reply<|im_end|>\n" + "<|im_start|>user\nFollowup<|im_end|>\n" + "<|im_start|>assistant\n<think>\n";
-      const parser = new ResponseParser(qwen3_template, { prefix: prompt });
-      expect(parser.initial_events.filter((e) => e.type === "region_open").map((e) => e.field)).toEqual(["reasoning_content"]);
-      parser.feed("done</think>");
-      expect(parser.finalize()[0]).toEqual({ role: "assistant", reasoning_content: "done" });
+    it.each([
+      [{ start_anchor: "<assistant>" }, "<assistant>", "<assistant>"],
+      [{ start_anchor: ["<assistant>", "<model>"] }, "<model>", "<assistant>"],
+      [{ start_anchor: ["<assistant>", "<model>"] }, "<assistant>", "<model>"],
+      [{ start_anchor_pattern: "<assistant:[0-9]+>" }, "<assistant:1>", "<assistant:2>"],
+    ])("only replays regions after the last prefix anchor: %j", (anchor, first, last) => {
+      const template = { ...anchor, fields: { thought: { open: "<t>", close: "</t>" } } };
+      const prefix = `${first}<t>discarded history</t><user>next question${last}<t>current`;
+      const parser = new ResponseParser(template, { prefix });
+      expect(parser.initial_events).toEqual([
+        { type: "region_open", field: "thought" },
+        { type: "region_chunk", field: "thought", text: "current", dirty: false },
+      ]);
+      expect(parser.feed(" thought</")).toEqual([{ type: "region_chunk", field: "thought", text: " thought", dirty: false }]);
+      expect(parser.feed("t>")).toEqual([{ type: "region_close", field: "thought", value: "current thought" }]);
+      expect(parser.finalize()[0].thought).toBe("current thought");
     });
 
     it("rejects templates without an anchor at load time", () => {
@@ -1290,11 +1346,8 @@ describe("Response templates", () => {
       const text = `Sure.\n<tool_call>{"name":"weather"}</tool_call>${suffix}<|im_end|>`;
       const expected = { role: "assistant", content: suffix.trim() || "Sure.", tool_calls: [{ name: "weather" }] };
       expect(parse_response(text, template, { prefix: "" })).toEqual(expected);
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        const events = [...parser.feed(text.slice(0, split)), ...parser.feed(text.slice(split))];
-        const [message, finalEvents] = parser.finalize();
-        events.push(...finalEvents);
+      for (const chunks of split_pairs(text)) {
+        const { message, events } = stream_all(template, chunks);
         expect(message).toEqual(expected);
         expect(events.filter((event) => event.type === "region_close" && event.field === "content").map((event) => event.value)).toEqual(["Sure.", suffix.trim()]);
       }
@@ -1325,12 +1378,7 @@ describe("Response templates", () => {
     ])("keeps %s independent of streaming splits", (_name, fields, text, expected) => {
       const template = template_with(fields);
       expect(parse_response(text, template, { prefix: "" })).toEqual(expected);
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        parser.feed(text.slice(0, split));
-        parser.feed(text.slice(split));
-        expect(parser.finalize()[0]).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
       const parser = new ResponseParser(template, { prefix: "" });
       for (const character of text) parser.feed(character);
       expect(parser.finalize()[0]).toEqual(expected);
@@ -1339,12 +1387,7 @@ describe("Response templates", () => {
     it.each(["<x>hiEND", "<x>hiENDX", "<x>hiENDXQtail"])("commits a shorter delimiter once its longer alternative ends or fails: %j", (text) => {
       const template = template_with({ x: { open: "<x>", close: ["END", "ENDXY"] }, content: {} });
       const expected = parse_response(text, template, { prefix: "" });
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        parser.feed(text.slice(0, split));
-        parser.feed(text.slice(split));
-        expect(parser.finalize()[0]).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
     });
 
     it("merges closing captures with opening captures, with closing captures taking precedence", () => {
@@ -1352,12 +1395,7 @@ describe("Response templates", () => {
       const text = "<item:first>body</done>";
       const expected = { role: "assistant", item: { tag: "done", id: "first", body: "body" } };
       expect(parse_response(text, template, { prefix: "" })).toEqual(expected);
-      for (let split = 0; split <= text.length; ++split) {
-        const parser = new ResponseParser(template, { prefix: "" });
-        parser.feed(text.slice(0, split));
-        parser.feed(text.slice(split));
-        expect(parser.finalize()[0]).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
     });
 
     it("uses closing captures for implicit regions without leaking them across repeated regions", () => {
@@ -1375,11 +1413,11 @@ describe("Response templates", () => {
       const marker = close_pattern.startsWith("END") ? "END" : "";
       const text = `<item>hello${marker}\nworld${marker}`;
       const expected = parse_response(text, template, { prefix: "" });
-      for (let split = 0; split <= text.length; ++split) {
+      for (const [first, second] of split_pairs(text)) {
         const parser = new ResponseParser(template, { prefix: "" });
-        const events = parser.feed(text.slice(0, split));
+        const events = parser.feed(first);
         expect(events.some((e) => e.type === "region_close")).toBe(false);
-        parser.feed(text.slice(split));
+        expect(parser.feed(second).some((e) => e.type === "region_close")).toBe(false);
         expect(parser.finalize()[0]).toEqual(expected);
       }
     });
@@ -1390,9 +1428,7 @@ describe("Response templates", () => {
       const text = "<i>\nhello</i>";
       const expected = parse_response(text, template, { prefix: "" });
       expect(expected.item).toEqual({ tag: "", body: "hello" });
-      for (let split = 0; split <= text.length; ++split) {
-        expect(stream_all(template, [text.slice(0, split), text.slice(split)]).message).toEqual(expected);
-      }
+      for (const chunks of split_pairs(text)) expect(stream_all(template, chunks).message).toEqual(expected);
     });
 
     it("does not delay a lookahead-only closer that already has its following text", () => {
