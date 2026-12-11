@@ -1,0 +1,7 @@
+{
+  "tokenizer_class": "PreTrainedTokenizer",
+  "model_max_length": 512,
+  "unk_token": "<unk>",
+  "bos_token": "<s>",
+  "eos_token": "</s>"
+}
