@@ -103,8 +103,11 @@ This workflow allows for rapid iteration and testing during development.
 We use [Jest](https://jestjs.io/). The tests live in `packages/transformers/tests`.
 
 ```bash
-# All tests
+# Workspace unit tests
 pnpm test
+
+# Rebuild the Transformers.js package and check its Node and browser bundles and TypeScript declarations
+pnpm test:artifacts
 
 # A single test file
 cd packages/transformers
@@ -113,6 +116,8 @@ pnpm test -- ./tests/models.test.js
 # Tests matching a name
 pnpm --filter @huggingface/transformers test -t "LlamaForCausalLM"
 ```
+
+`pnpm test:artifacts` builds Transformers.js and generates its declarations before running the `*.smoke.js` suites. The Node bundle smoke test downloads a small model if it isn't cached. Ordinary Jest runs don't select these suites or rebuild Transformers.js, so you can run a focused test alongside `pnpm dev`.
 
 ### Formatting
 
