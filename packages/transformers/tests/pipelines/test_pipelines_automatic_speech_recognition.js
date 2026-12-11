@@ -76,6 +76,35 @@ export default () => {
         }
       });
 
+      it("releases unused GPU encoder outputs on intermediate and final steps without releasing the returned cache", async () => {
+        const inputs = await pipe.processor(new Float32Array(2560));
+        const encoded = await pipe.model.encode(inputs);
+        const run = pipe.model.forward.bind(pipe.model);
+        const keys = [];
+        let retainedValue;
+        const forward = jest.spyOn(pipe.model, "forward").mockImplementation(async (...args) => {
+          const outputs = await run(...args);
+          const key = outputs["present.0.encoder.key"];
+          // Keep the fixture runnable on CPU while exercising GPU ownership in generation.
+          jest.spyOn(key, "location", "get").mockReturnValue("gpu-buffer");
+          keys.push(jest.spyOn(key.ort_tensor, "dispose"));
+          retainedValue ??= outputs["present.0.encoder.value"];
+          const alias = new Tensor(retainedValue.ort_tensor);
+          jest.spyOn(alias, "location", "get").mockReturnValue("gpu-buffer");
+          outputs["present.0.encoder.value"] = alias;
+          return outputs;
+        });
+        try {
+          const { past_key_values } = await pipe.model.generate({ ...inputs, encoder_outputs: encoded.last_hidden_state, return_dict_in_generate: true });
+          expect(keys.map((dispose) => dispose.mock.calls.length)).toEqual([0, 1, 1]);
+          expect(past_key_values["past_key_values.0.encoder.value"].data).toBe(retainedValue.data);
+          await past_key_values.dispose();
+          expect(keys.map((dispose) => dispose.mock.calls.length)).toEqual([1, 1, 1]);
+        } finally {
+          forward.mockRestore();
+        }
+      });
+
       it("runs one encoder per nonempty chunk and keeps concurrent requests independent", async () => {
         const encode = jest.spyOn(pipe.model.sessions.model, "run");
         const config = pipe.processor.feature_extractor.config;
