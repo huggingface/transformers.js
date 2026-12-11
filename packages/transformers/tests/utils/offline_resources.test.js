@@ -185,28 +185,45 @@ describe("required offline tokenizers", () => {
       Object.assign(env, saved);
     }
   });
-  it.each(["global", "session", "local_files_only"])("reports missing files and loads cached/local files in %s mode", async (mode) => {
-    const directory = await mkdtemp(join(tmpdir(), "offline-tokenizer-"));
+});
+
+describe("tokenizer fetch decisions", () => {
+  const missingModel = "offline-fixture/missing-tokenizer";
+  let directory;
+  let fetch;
+  let options;
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "offline-tokenizer-"));
+    fetch = jest.fn(async () => new Response(null, { status: 404 }));
+    options = { cache_dir: join(directory, "cache"), env: { localModelPath: directory, remoteHost: "https://hub.example.test/", fetch } };
+  });
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it("requests the missing tokenizer metadata from the Hub when online", async () => {
+    options.env.allowRemoteModels = true;
+    await expect(PreTrainedTokenizer.from_pretrained(missingModel, options)).rejects.toBeInstanceOf(ModelFileNotFoundError);
+    expect(fetch).toHaveBeenCalledWith(`https://hub.example.test/${missingModel}/resolve/main/tokenizer_config.json`, expect.anything());
+  });
+
+  it.each(["global", "session", "local_files_only"])("reports missing files and loads local files in %s mode without fetching", async (mode) => {
     const original = env.allowRemoteModels;
-    const fetch = jest.fn(() => {
-      throw new Error("Unexpected network access");
-    });
-    const options = { env: { fetch } };
-    if (mode === "global") env.allowRemoteModels = false;
+    env.allowRemoteModels = mode !== "global";
     if (mode === "session") options.env.allowRemoteModels = false;
     if (mode === "local_files_only") options.local_files_only = true;
     try {
-      await expect(PreTrainedTokenizer.from_pretrained(directory, options)).rejects.toBeInstanceOf(ModelFileNotFoundError);
+      await expect(PreTrainedTokenizer.from_pretrained(missingModel, options)).rejects.toBeInstanceOf(ModelFileNotFoundError);
       await expect(
-        pipeline("text-generation", directory, {
+        pipeline("text-generation", missingModel, {
           ...options,
           config: new PretrainedConfig({ model_type: "gpt2" }),
           dtype: "fp32",
         }),
       ).rejects.toBeInstanceOf(ModelFileNotFoundError);
       // Discovery remains legitimately empty for tasks which do not require a tokenizer.
-      expect(await ModelRegistry.get_tokenizer_files(directory, options)).toEqual([]);
-      const visionFiles = await ModelRegistry.get_pipeline_files("image-classification", directory, {
+      expect(await ModelRegistry.get_tokenizer_files(missingModel, options)).toEqual([]);
+      const visionFiles = await ModelRegistry.get_pipeline_files("image-classification", missingModel, {
         ...options,
         config: new PretrainedConfig({ model_type: "vit" }),
         dtype: "fp32",
@@ -224,7 +241,6 @@ describe("required offline tokenizers", () => {
       expect(fetch).not.toHaveBeenCalled();
     } finally {
       env.allowRemoteModels = original;
-      await rm(directory, { recursive: true, force: true });
     }
   });
 });
