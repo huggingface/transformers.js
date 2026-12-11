@@ -1,3 +1,4 @@
+import { isRecord } from './utils';
 import type { TokenizerSource } from './types';
 
 type RecordLike = Record<string, unknown>;
@@ -198,8 +199,4 @@ function asRecord(value: unknown, name: string): RecordLike {
         throw new TypeError(`${name} must be an object.`);
     }
     return value as RecordLike;
-}
-
-function isRecord(value: unknown): value is RecordLike {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
