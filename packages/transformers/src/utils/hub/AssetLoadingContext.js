@@ -14,7 +14,7 @@ const ASSET_CACHE_VERSIONS = new Map([['tokenizer_config.json', 1]]);
 // splits loading keys, so a setting missing here costs a duplicate download
 // rather than merging two different loads. `hfToken` is keyed separately as
 // the token actually sent (none outside Node).
-const KEY_IGNORED_SETTINGS = new Set(['version', 'backends', 'logLevel', 'useWasmCache', 'hfToken']);
+const KEY_IGNORED_SETTINGS = new Set(['version', 'backends', 'logLevel', 'useWasmCache', 'useWasmJSPI', 'hfToken']);
 
 const OBJECT_IDS = new WeakMap();
 let nextObjectId = 0;

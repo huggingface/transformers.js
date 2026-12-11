@@ -245,6 +245,10 @@ export const LogLevel = Object.freeze({
  * implements the `match` and `put` functions of the Web Cache API. For more information, see https://developer.mozilla.org/en-US/docs/Web/API/Cache.
  * @property {boolean} useWasmCache Whether to pre-load and cache WASM binaries and the WASM factory (.mjs) for ONNX Runtime.
  * Defaults to `true` when cache is available. This can improve performance and enables offline usage by avoiding repeated downloads.
+ * @property {boolean} useWasmJSPI Whether to load ONNX Runtime's JSPI WASM build instead of its Asyncify build, which is
+ * smaller and can take much less memory to compile (notably in Safari). Defaults to `false`. Set it before loading the first model.
+ * It only applies when the browser has both `WebAssembly.Suspending` and `WebAssembly.promising`, ONNX Runtime is the
+ * bundled `onnxruntime-web` (not one injected by the runtime), and `env.backends.onnx.wasm.wasmPaths` were not set by you.
  * @property {string} cacheKey The cache key to use for storing models and WASM binaries. Defaults to `transformers-cache`.
  * @property {boolean} experimental_useCrossOriginStorage Whether to use the Cross-Origin Storage API to cache model files
  * across origins, allowing different sites to share the same cached model weights. Defaults to `false`.
@@ -305,6 +309,7 @@ export const env = {
     customCache: null,
 
     useWasmCache: IS_WEB_CACHE_AVAILABLE || IS_FS_AVAILABLE,
+    useWasmJSPI: false,
     cacheKey: 'transformers-cache',
 
     experimental_useCrossOriginStorage: false,
