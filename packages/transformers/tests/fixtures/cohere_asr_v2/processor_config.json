@@ -1,0 +1,59 @@
+{
+  "feature_extractor": {
+    "feature_extractor_type": "CohereAsrFeatureExtractor",
+    "feature_size": 128,
+    "sampling_rate": 16000,
+    "n_fft": 512,
+    "win_length": 400,
+    "hop_length": 160,
+    "preemphasis": 0.97,
+    "padding_value": 0.0,
+    "dither": 1e-05,
+    "max_audio_clip_s": 35,
+    "overlap_chunk_second": 5,
+    "padding_side": "right",
+    "return_attention_mask": true
+  },
+  "processor_class": "CohereAsrV2Processor",
+  "subsampling_factor": 8,
+  "word_boundary_window_frames": 48,
+  "word_boundary_penalty": 0.05,
+  "word_boundary_min_duration_frames": 6,
+  "prompt_template": [
+    "▁",
+    "<|startofcontext|>",
+    "<|startoftranscript|>",
+    "<|pnc|>",
+    "<|{transcript_mode}|>",
+    "<|{language}|>"
+  ],
+  "prompt_slots": {
+    "language": {
+      "values": [
+        "ar",
+        "de",
+        "el",
+        "en",
+        "es",
+        "fr",
+        "it",
+        "ja",
+        "ko",
+        "nl",
+        "pl",
+        "pt",
+        "vi",
+        "zh"
+      ],
+      "default": null,
+      "auto": "unklang"
+    },
+    "transcript_mode": {
+      "values": [
+        "verbatim",
+        "clean"
+      ],
+      "default": "verbatim"
+    }
+  }
+}

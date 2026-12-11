@@ -1,0 +1,16 @@
+{
+  "feature_extractor_type": "CohereAsrFeatureExtractor",
+  "feature_size": 128,
+  "sampling_rate": 16000,
+  "n_fft": 512,
+  "win_length": 400,
+  "hop_length": 160,
+  "preemphasis": 0.97,
+  "padding_value": 0.0,
+  "dither": 1e-05,
+  "max_audio_clip_s": 35,
+  "overlap_chunk_second": 5,
+  "padding_side": "right",
+  "return_attention_mask": true,
+  "processor_class": "CohereAsrV2Processor"
+}

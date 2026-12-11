@@ -1,0 +1,55 @@
+{
+  "model": {
+    "type": "WordLevel",
+    "vocab": {
+      "<unk>": 0,
+      "word": 1,
+      "\u2581": 2,
+      "strasse": 3
+    },
+    "unk_token": "<unk>"
+  },
+  "decoder": {
+    "type": "Metaspace",
+    "replacement": "\u2581",
+    "prepend_scheme": "always"
+  },
+  "added_tokens": [
+    {
+      "id": 0,
+      "content": "<unk>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    }
+  ],
+  "post_processor": null,
+  "normalizer": {
+    "type": "Sequence",
+    "normalizers": [
+      {
+        "type": "NFKC"
+      },
+      {
+        "type": "Lowercase"
+      },
+      {
+        "type": "Replace",
+        "pattern": {
+          "String": "\u00df"
+        },
+        "content": "ss"
+      },
+      {
+        "type": "Replace",
+        "pattern": {
+          "String": "..."
+        },
+        "content": "\u2581"
+      }
+    ]
+  },
+  "pre_tokenizer": null
+}

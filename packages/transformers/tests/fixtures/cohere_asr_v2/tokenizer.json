@@ -1,0 +1,120 @@
+{
+  "model": {
+    "type": "WordLevel",
+    "vocab": {
+      "<unk>": 0,
+      "\u2581word": 1,
+      "<|end|>": 3,
+      "<|startoftranscript|>": 4,
+      "<|pnc|>": 5,
+      "<|startofcontext|>": 7,
+      "<|unklang|>": 21,
+      "<|en|>": 62,
+      "<|de|>": 76,
+      "<|clean|>": 222,
+      "<|verbatim|>": 221,
+      "\u2581": 13764
+    },
+    "unk_token": "<unk>"
+  },
+  "decoder": {
+    "type": "Metaspace",
+    "replacement": "\u2581",
+    "prepend_scheme": "always"
+  },
+  "added_tokens": [
+    {
+      "id": 0,
+      "content": "<unk>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 3,
+      "content": "<|end|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 4,
+      "content": "<|startoftranscript|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 5,
+      "content": "<|pnc|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 7,
+      "content": "<|startofcontext|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 21,
+      "content": "<|unklang|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 62,
+      "content": "<|en|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 76,
+      "content": "<|de|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 222,
+      "content": "<|clean|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 221,
+      "content": "<|verbatim|>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    }
+  ],
+  "post_processor": null,
+  "normalizer": null,
+  "pre_tokenizer": null
+}

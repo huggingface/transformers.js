@@ -193,6 +193,7 @@ export const MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES = new Map([
     ['lite-whisper', 'LiteWhisperForConditionalGeneration'],
     ['moonshine', 'MoonshineForConditionalGeneration'],
     ['cohere_asr', 'CohereAsrForConditionalGeneration'],
+    ['cohere_asr_v2', 'CohereAsrV2ForConditionalGeneration'],
 ]);
 
 const MODEL_FOR_TEXT_TO_SPECTROGRAM_MAPPING_NAMES = new Map([['speecht5', 'SpeechT5ForTextToSpeech']]);
