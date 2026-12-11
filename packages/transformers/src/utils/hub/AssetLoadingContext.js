@@ -88,12 +88,13 @@ export class AssetLoadingContext {
      * @param {URL|string} urlOrPath
      */
     isHubURL(urlOrPath) {
-        return (
-            isValidUrl(urlOrPath, ['https:'], ['huggingface.co', 'hf.co']) ||
-            (this.tokenOrigin !== null &&
-                isValidUrl(urlOrPath, ['http:', 'https:']) &&
-                new URL(urlOrPath).origin === this.tokenOrigin)
-        );
+        try {
+            const { protocol, origin } = new URL(urlOrPath);
+            if (protocol !== 'https:' && protocol !== 'http:') return false;
+            return origin === 'https://huggingface.co' || origin === 'https://hf.co' || origin === this.tokenOrigin;
+        } catch {
+            return false;
+        }
     }
 
     /**

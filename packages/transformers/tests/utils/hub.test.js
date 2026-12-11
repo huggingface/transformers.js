@@ -25,14 +25,34 @@ describe("Hub", () => {
       expect(paths.remoteURL).toBe("https://models.example.com/org/model/at/refs%2Fpr%2F1/config.json");
     });
 
-    it("should use scoped Hugging Face token for request headers", () => {
+    it("restricts an unpaired session token to the official HTTPS origins", () => {
       const context = new AssetLoadingContext({ env: { hfToken: "scoped-token" } });
       const headers = context.getHeaders("https://huggingface.co/org/model/resolve/main/config.json");
 
       expect(headers.get("Authorization")).toBe("Bearer scoped-token");
+      for (const url of ["https://huggingface.co.example/file", "https://images.example/photo.jpg", "https://audio.example/clip.wav", "blob:https://hf.co/id", "not a URL"]) {
+        expect(context.getHeaders(url).has("Authorization")).toBe(false);
+      }
     });
 
-    it("should authenticate only the configured custom Hub origin with an explicit token", () => {
+    it("requires an explicit pair for a non-default port on an official hostname", () => {
+      const remoteHost = "https://hf.co:8443";
+      const url = `${remoteHost}/file`;
+      const hfToken = "scoped-token";
+      const unpaired = new AssetLoadingContext({ env: { hfToken } });
+      const paired = new AssetLoadingContext({ env: { hfToken, remoteHost } });
+      expect(unpaired.getHeaders(url).has("Authorization")).toBe(false);
+      expect(paired.getHeaders(url).get("Authorization")).toBe("Bearer scoped-token");
+    });
+
+    it.each(["not a URL", "ftp://files.example"])("does not authorize an invalid custom endpoint: %s", (remoteHost) => {
+      const context = new AssetLoadingContext({ env: { hfToken: "scoped-token", remoteHost } });
+      expect(context.getHeaders(remoteHost).has("Authorization")).toBe(false);
+      expect(context.getHeaders("https://files.example/file").has("Authorization")).toBe(false);
+      expect(context.getHeaders("https://hf.co/file").get("Authorization")).toBe("Bearer scoped-token");
+    });
+
+    it("authenticates the official Hub and the exact custom origin with a paired token", () => {
       const context = new AssetLoadingContext({
         env: { hfToken: "scoped-token", remoteHost: "https://private-hub.example/api/" },
       });
@@ -43,6 +63,7 @@ describe("Hub", () => {
       const otherPortHeaders = context.getHeaders("https://private-hub.example:8443/api/org/model/config.json");
 
       expect(hubHeaders.get("Authorization")).toBe("Bearer scoped-token");
+      expect(context.getHeaders("https://hf.co/file").get("Authorization")).toBe("Bearer scoped-token");
       expect(externalHeaders.has("Authorization")).toBe(false);
       expect(downgradedHeaders.has("Authorization")).toBe(false);
       expect(otherPortHeaders.has("Authorization")).toBe(false);
@@ -60,6 +81,8 @@ describe("Hub", () => {
         expect(implicit.getHeaders("https://cdn.example/file").has("Authorization")).toBe(false);
         for (const host of ["huggingface.co", "hf.co"]) {
           expect(implicit.getHeaders(`https://${host}/file`).get("Authorization")).toBe("Bearer environment-token");
+          expect(implicit.getHeaders(`https://${host}:443/file`).get("Authorization")).toBe("Bearer environment-token");
+          expect(implicit.getHeaders(`https://${host}:8443/file`).has("Authorization")).toBe(false);
           expect(implicit.getHeaders(`http://${host}/file`).has("Authorization")).toBe(false);
         }
         env.hfToken = "environment-token";
@@ -77,40 +100,25 @@ describe("Hub", () => {
       }
     });
 
-    it("should split memoization keys by token", () => {
-      const key = (hfToken) => new AssetLoadingContext({ env: { hfToken } }).key("org/model");
-
-      expect(key("hf_token")).toBe(key("hf_token"));
-      expect(key("hf_token")).not.toBe(key("hf_other-token"));
-      expect(key("hf_token")).not.toBe(key(null));
-      expect(key("hf_other-token")).not.toBe(key(null));
-    });
-
     it("keeps synthetic credentials out of stable, credential-separated memoization keys", () => {
       const tokens = ["hf_synthetic_review_token_A_12345", "hf_synthetic_review_token_B_67890"];
       const key = (hfToken) => new AssetLoadingContext({ env: { hfToken } }).key("org/model", "config.json");
       const keys = tokens.map(key);
-      expect(key(tokens[0])).toBe(keys[0]);
-      expect(keys[0]).not.toBe(keys[1]);
+      expect(tokens.map(key)).toEqual(keys);
+      expect(new Set([...keys, key(null)]).size).toBe(3);
       for (const value of keys) for (const token of tokens) expect(value).not.toContain(token);
     });
 
-    it.each(["", "abc", "x".repeat(53), "x".repeat(54), "x".repeat(62), "x".repeat(1024), "é🚀", "\ud800", "\ud801"])("assigns a stable numeric identity to each exact synthetic credential (%j)", (token) => {
-      const id = credentialFingerprint(token);
-      expect(Number.isSafeInteger(id)).toBe(true);
-      expect(id).toBeGreaterThan(0);
-      expect(credentialFingerprint(token)).toBe(id);
-      expect(credentialFingerprint(null)).toBeNull();
-      expect(credentialFingerprint(undefined)).toBeNull();
-    });
-
     it("assigns distinct increasing IDs without merging unusual strings or absent credentials", () => {
-      const tokens = ["hf_identity_test_A", "hf_identity_test_B", "hf_identity_test_\ud800", "hf_identity_test_\ud801", "hf_identity_test_\ufffd"];
+      const tokens = ["hf_identity_test_A", "hf_identity_test_B", "hf_identity_test_\ud800", "hf_identity_test_\ud801", "hf_identity_test_\ufffd", ""];
       const ids = tokens.map(credentialFingerprint);
+      expect(ids.every(Number.isSafeInteger)).toBe(true);
+      expect(ids[0]).toBeGreaterThan(0);
       expect(new Set(ids).size).toBe(tokens.length);
       for (let i = 1; i < ids.length; ++i) expect(ids[i]).toBe(ids[i - 1] + 1);
       expect(tokens.map(credentialFingerprint)).toEqual(ids);
-      expect(ids).not.toContain(credentialFingerprint(null));
+      expect(credentialFingerprint(null)).toBeNull();
+      expect(credentialFingerprint(undefined)).toBeNull();
     });
 
     it("does not reuse a gated configuration across credentials or for an anonymous request", async () => {
