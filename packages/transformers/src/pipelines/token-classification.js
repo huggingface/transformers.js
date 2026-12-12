@@ -142,16 +142,28 @@ export class TokenClassificationPipeline
             const batch = logits[i];
 
             const tokens = [];
+            /** @type {Set<number>|null} Positions in `tokens` that follow a dropped (ignored) token. Only used by `simple`. */
+            const breaks = aggregation_strategy === 'simple' ? new Set() : null;
             for (let j = 0; j < batch.dims[0]; ++j) {
                 const tokenData = batch[j];
                 const topScoreIndex = max(tokenData.data)[1];
 
                 const entity = id2label ? id2label[topScoreIndex] : `LABEL_${topScoreIndex}`;
-                if (ignore_labels.includes(entity)) continue;
+                const ignored = ignore_labels.includes(entity);
+                if (ignored && !breaks) continue;
 
                 // TODO add option to keep special tokens?
                 const word = this.tokenizer.decode([ids[j]], { skip_special_tokens: true });
-                if (word === '') continue; // Was a special token.
+                // A token that decodes to nothing on its own (e.g. a special token) is neither
+                // returned nor treated as a break.
+                if (word === '') continue;
+
+                if (ignored) {
+                    // The ignored token is not returned, but it still separates the tokens
+                    // around it, so they must not be grouped into a single entity.
+                    breaks.add(tokens.length);
+                    continue;
+                }
 
                 const scores = softmax(tokenData.data);
                 tokens.push({
@@ -163,7 +175,7 @@ export class TokenClassificationPipeline
                 });
             }
 
-            toReturn.push(aggregation_strategy === 'simple' ? groupEntities(tokens, ids, this.tokenizer) : tokens);
+            toReturn.push(breaks ? groupEntities(tokens, ids, this.tokenizer, breaks) : tokens);
         }
         return isBatched ? toReturn : toReturn[0];
     }
@@ -193,14 +205,17 @@ function getTag(entity) {
  * @param {number[]} ids Full input_ids for the sequence (indexed by `token.index`), used to re-decode
  *   each group so the joined `word` matches what the tokenizer would produce.
  * @param {any} tokenizer
+ * @param {Set<number>} breaks Positions in `tokens` that follow a token dropped by `ignore_labels`.
+ *   No group continues across such a position.
  * @returns {_Grouped[]}
  */
-function groupEntities(tokens, ids, tokenizer) {
+function groupEntities(tokens, ids, tokenizer, breaks) {
     /** @type {{ tag: string, start: number, end: number }[]} */
     const groups = []; // each entry is a [start, end) slice into `tokens`, plus the shared tag
     let openTag = null; // null = no open group
 
     for (let i = 0; i < tokens.length; ++i) {
+        if (breaks.has(i)) openTag = null;
         const [prefix, tag] = getTag(tokens[i].entity);
         const extend = openTag === tag && prefix !== 'B' && prefix !== 'S';
         if (extend) {
