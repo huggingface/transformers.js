@@ -60,6 +60,19 @@ export default () => {
       MAX_TEST_EXECUTION_TIME,
     );
 
+    it("keeps the end token when truncating prompts in a batch", async () => {
+      const image = new RawImage(new Uint8Array(28 * 28 * 3), 28, 28, 3);
+      const { input_ids, attention_mask } = await processor([image, image, image], ["cat", "cat ".repeat(30), "truck ".repeat(31)]);
+
+      // The tiny tokenizer uses 1 for BOS and 2 for both EOS and padding.
+      expect(input_ids.tolist()).toEqual([
+        [1n, 3n, ...Array(30).fill(2n)],
+        [1n, ...Array(30).fill(3n), 2n],
+        [1n, ...Array(30).fill(4n), 2n],
+      ]);
+      expect(attention_mask.tolist()).toEqual([[1n, 1n, 1n, ...Array(29).fill(0n)], Array(32).fill(1n), Array(32).fill(1n)]);
+    });
+
     describe("input validation", () => {
       let pixel_values, input_ids, attention_mask, vision_features, text_features;
 

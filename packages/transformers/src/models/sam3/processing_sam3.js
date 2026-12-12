@@ -40,6 +40,29 @@ function validateOutputDtypes({ pred_logits, pred_boxes, pred_masks, presence_lo
 }
 
 /**
+ * @param {import('../../tokenization_utils.js').PreTrainedTokenizer} tokenizer
+ * @param {string|string[]} text
+ * @param {number} image_count
+ */
+function encodePrompts(tokenizer, text, image_count) {
+    const prompts = Array.isArray(text) ? text : [text];
+    if (image_count === 0 || prompts.length !== image_count || prompts.some((prompt) => !prompt?.trim())) {
+        throw new Error('SAM 3 requires one non-empty text prompt per image.');
+    }
+
+    const inputs = tokenizer(prompts, { padding: 'max_length', max_length: 32, truncation: true });
+    if (tokenizer.eos_token_id == null) return inputs;
+
+    // Truncation happens after CLIP adds EOS. Restore it for full sequences without changing padding.
+    const { input_ids, attention_mask } = inputs;
+    const length = input_ids.dims[1];
+    for (let i = length - 1; i < input_ids.size; i += length) {
+        if (attention_mask.data[i]) input_ids.data[i] = BigInt(tokenizer.eos_token_id);
+    }
+    return inputs;
+}
+
+/**
  * Preprocesses image and text pairs for SAM 3 and converts its predictions into instance masks.
  */
 export class Sam3Processor extends Processor {
@@ -53,11 +76,7 @@ export class Sam3Processor extends Processor {
      */
     async _call(images, text) {
         const image_count = Array.isArray(images) ? images.length : 1;
-        const prompts = Array.isArray(text) ? text : [text];
-        if (image_count === 0 || prompts.length !== image_count || prompts.some((prompt) => !prompt?.trim())) {
-            throw new Error('SAM 3 requires one non-empty text prompt per image.');
-        }
-        const text_inputs = this.tokenizer(prompts, { padding: 'max_length', max_length: 32, truncation: true });
+        const text_inputs = encodePrompts(this.tokenizer, text, image_count);
         const image_inputs = await this.image_processor(images);
         return { ...text_inputs, ...image_inputs };
     }
