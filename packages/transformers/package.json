@@ -59,7 +59,7 @@
     "@huggingface/tokenizers": "^0.2.0",
     "onnxruntime-node": "1.31.1",
     "onnxruntime-web": "1.31.1",
-    "sharp": "^0.35.4"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
