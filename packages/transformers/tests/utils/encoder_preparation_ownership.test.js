@@ -25,7 +25,7 @@ it.each(["broadcast", "guidance", "unchanged"])("transfers only final encoder ou
     return original.call(this);
   });
   try {
-    const result = await prepare(encoded, { input_ids: ids, attention_mask: mask, decoder_input_ids: mode === "broadcast" ? [[1], [2]] : [[1]] }, mode === "guidance" ? 2 : null);
+    const result = await prepare(encoded.ort_tensor, { input_ids: ids, attention_mask: mask, decoder_input_ids: mode === "broadcast" ? [[1], [2]] : [[1]] }, mode === "guidance" ? 2 : null);
     expect(result.encoder_outputs.tolist()).toEqual(mode === "guidance" ? [[[2, 3]], [[0, 0]]] : mode === "broadcast" ? [[[2, 3]], [[2, 3]]] : [[[2, 3]]]);
     expect(disposed.filter((x) => x === encoded.ort_tensor)).toHaveLength(mode === "unchanged" ? 0 : 1);
     expect(disposed).not.toContain(result.encoder_outputs.ort_tensor);
@@ -58,7 +58,7 @@ it("releases original, null and expanded encoder states if guidance preparation 
     return original.call(this);
   });
   try {
-    await expect(prepare(encoded, inputs, 2)).rejects.toThrow("mask preparation failed");
+    await expect(prepare(encoded.ort_tensor, inputs, 2)).rejects.toThrow("mask preparation failed");
     expect(disposed).toHaveLength(3);
     expect(new Set(disposed).size).toBe(3);
     expect(disposed).toContain(encoded.ort_tensor);
