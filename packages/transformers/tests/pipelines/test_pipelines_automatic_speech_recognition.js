@@ -1,11 +1,10 @@
 import { pipeline, AutomaticSpeechRecognitionPipeline, Tensor } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
-import { fileURLToPath } from "node:url";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { getModelFile } from "../../src/utils/hub.js";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { jest } from "@jest/globals";
-import { timeWords } from "../../src/models/cohere_asr_v2/alignment.js";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -15,20 +14,28 @@ export default () => {
   describe("Automatic Speech Recognition", () => {
     describe("Cohere Transcribe 2", () => {
       // The fixture emits `word` until the incoming self-cache has seven positions, then EOS.
-      const model = fileURLToPath(new URL("../fixtures/cohere_asr_v2", import.meta.url));
+      const model = "nico-martin/tiny-cohere-ast-v2-test";
       let pipe;
       beforeAll(async () => {
-        pipe = await pipeline(PIPELINE_ID, model, { dtype: "fp32", local_files_only: true });
-      });
+        pipe = await pipeline(PIPELINE_ID, model, DEFAULT_MODEL_OPTIONS);
+      }, MAX_MODEL_LOAD_TIME);
       afterAll(() => pipe?.dispose());
 
       it("transcribes offline without alignment assets and retries word timing once they are restored", async () => {
-        const directory = await mkdtemp(join(tmpdir(), "cohere-offline-"));
-        const alignment = join(model, "alignment_tokenizer");
+        const root = await mkdtemp(join(tmpdir(), "cohere-offline-"));
+        const source = join(root, "source");
+        const directory = join(root, "offline");
+        const alignment = join(source, "alignment_tokenizer");
         const audio = new Float32Array(4000);
         let offline;
         try {
-          await cp(model, directory, { recursive: true, filter: (source) => source !== alignment });
+          const files = ["config.json", "generation_config.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx"];
+          for (const file of files) {
+            const destination = join(source, file);
+            await mkdir(dirname(destination), { recursive: true });
+            await writeFile(destination, await getModelFile(model, file));
+          }
+          await cp(source, directory, { recursive: true, filter: (path) => path !== alignment });
           offline = await pipeline(PIPELINE_ID, directory, { dtype: "fp32", local_files_only: true });
           expect(await offline(audio)).toEqual({ text: "word word" });
           await expect(offline(audio, { return_timestamps: "word" })).rejects.toThrow(/alignment_tokenizer/);
@@ -37,9 +44,9 @@ export default () => {
           expect(result.chunks.map((word) => word.text)).toEqual(["word", "word"]);
         } finally {
           await offline?.dispose();
-          await rm(directory, { recursive: true, force: true });
+          await rm(root, { recursive: true, force: true });
         }
-      });
+      }, MAX_TEST_EXECUTION_TIME);
 
       it("resolves the prompt slots without tokenizing the template", () => {
         const processor = pipe.processor;
@@ -203,11 +210,12 @@ export default () => {
         }
       });
 
-      it.each([8, 32])("bounds traceback across %i dense chunks without a blank cut", (count) => {
-        const labels = Array.from({ length: count * 16 }, (_, i) => 1 + (i % 2));
+      it.each([8, 32])("bounds traceback across %i dense chunks without a blank cut", async (count) => {
+        const words = Array.from({ length: count * 16 }, (_, i) => (i % 2 ? "Straße" : "word"));
+        const logits = Float32Array.from({ length: 16 * 4 }, (_, i) => (i % 4 === (Math.floor(i / 4) % 2 ? 3 : 1) ? 0 : -20));
         const rows = Array.from({ length: count }, () => ({
-          frames: Array.from({ length: 16 }, (_, i) => (i % 2 ? [-20, -20, 0] : [-20, 0, -20])),
-          boundary: new Float32Array(32),
+          word_timestamp_logits: new Tensor("float32", logits, [1, 16, 4]),
+          word_boundary_logits: new Tensor("float32", new Float32Array(128 * 2), [1, 128, 2]),
         }));
         const TypedArray = globalThis.Uint8Array;
         let largest = 0;
@@ -218,9 +226,8 @@ export default () => {
           },
         });
         try {
-          const words = labels.map((id) => ({ text: String(id), labels: [id] }));
-          const result = timeWords({ labels, words }, rows, { subsampling_factor: 1 }, 1, false);
-          expect(result.chunks).toEqual(words.map(({ text }, i) => ({ text, timestamp: [i, i + 1] })));
+          const result = await pipe.processor.align_word_timestamps(words.join(" "), rows, "de", false);
+          expect(result.chunks).toEqual(words.map((text, i) => ({ text, timestamp: [i * 0.08, (i + 1) * 0.08] })));
           expect(largest).toBeLessThanOrEqual(8192);
         } finally {
           globalThis.Uint8Array = TypedArray;
