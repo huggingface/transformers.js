@@ -12,6 +12,16 @@ import { medianFilter, dynamic_time_warping } from '../../utils/maths.js';
 import { ModelOutput } from '../modeling_outputs.js';
 import { logger } from '../../utils/logger.js';
 
+/**
+ * Encoder frames for `num_mel_frames` frames of input features: the encoder halves them, rounding down
+ * like Python's `num_frames // 2`, but never to 0, since a single mel frame is still audio.
+ * @param {number} num_mel_frames
+ * @returns {number}
+ */
+function encoder_frames(num_mel_frames) {
+    return Math.max(Math.floor(num_mel_frames / 2), 1);
+}
+
 export class WhisperPreTrainedModel extends PreTrainedModel {
     requires_attention_mask = false;
     main_input_name = 'input_features';
@@ -176,8 +186,7 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                 // @ts-expect-error TS2345
                 outputs,
                 generation_config.alignment_heads,
-                // num_frames counts mel frames; the encoder halves them
-                generation_config.num_frames == null ? null : Math.floor(generation_config.num_frames / 2),
+                generation_config.num_frames == null ? null : encoder_frames(generation_config.num_frames),
                 0.02,
                 init_tokens.length,
             );
@@ -217,7 +226,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
         const allTokens = [];
         const allTokenTimestamps = [];
 
-        while (seek < total_frames) {
+        // Stop at the end of the audio: a pass over nothing but padding has nothing to transcribe or align.
+        while (seek < content_frames) {
             // Slice input features for this segment
             const seek_end = Math.min(seek + num_segment_frames, total_frames);
             const segment_input = input_features.slice(null, null, [seek, seek_end]);
@@ -268,7 +278,7 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                     outputs,
                     generation_config.alignment_heads,
                     // Only the audio itself, not the padding that fills the segment up to 30 s
-                    Math.max(Math.floor((Math.min(seek_end, content_frames) - seek) / input_stride), 1),
+                    encoder_frames(Math.min(seek_end, content_frames) - seek),
                     0.02,
                     init_tokens.length,
                 );
@@ -394,6 +404,9 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                     'This is most likely because the model was not exported with `output_attentions=True`.',
             );
         }
+        if (num_frames != null && num_frames < 1) {
+            throw new Error(`\`num_frames\` must be at least 1 (got ${num_frames}).`);
+        }
         if (num_frames == null) {
             logger.warn(
                 '`num_frames` has not been set, meaning the entire audio will be analyzed. ' +
@@ -430,7 +443,7 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                         `Layer index ${l} is out of bounds for cross attentions (length ${cross_attentions.length}).`,
                     );
                 }
-                return num_frames
+                return num_frames != null
                     ? cross_attentions[l].slice(null, h, null, [0, num_frames])
                     : cross_attentions[l].slice(null, h);
             }),
@@ -497,6 +510,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
             // - no earlier than the run itself, and
             // - no earlier than the next row's start minus `max_rows` median run lengths, for models
             //   whose attention for a word after a pause peaks inside the pause.
+            // The constants come from an evaluation against forced alignments (Montreal Forced Aligner, MMS):
+            // https://gist.github.com/emilbruckner/f4089f4fbd94ab6fbade28324b4f527b
             const max_lead = Math.round(0.2 / time_precision); // frames
             const peak_window = 5; // frames on each side
             const max_rows = 2;
