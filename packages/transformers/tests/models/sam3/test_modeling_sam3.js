@@ -74,28 +74,20 @@ export default () => {
     });
 
     describe("input validation", () => {
-      let pixel_values, input_ids, attention_mask, vision_embeds, text_embeds;
-
-      beforeAll(async () => {
-        const image = new RawImage(new Uint8Array(28 * 28 * 3), 28, 28, 3);
-        ({ pixel_values, input_ids, attention_mask } = await processor(image, "cat"));
-        [vision_embeds, text_embeds] = await Promise.all([model.get_vision_features({ pixel_values }), model.get_text_features({ input_ids, attention_mask })]);
-      }, MAX_TEST_EXECUTION_TIME);
-
       afterEach(() => {
         jest.restoreAllMocks();
       });
 
       it.each([
-        ["both image inputs", () => ({ pixel_values, vision_embeds, input_ids }), "pixel_values or vision_embeds"],
-        ["neither image input", () => ({ input_ids }), "pixel_values or vision_embeds"],
-        ["both text inputs", () => ({ pixel_values, input_ids, text_embeds }), "input_ids or text_embeds"],
-        ["neither text input", () => ({ pixel_values }), "input_ids or text_embeds"],
+        ["both image inputs", { pixel_values: true, vision_embeds: true, input_ids: true }, "pixel_values or vision_embeds"],
+        ["neither image input", { input_ids: true }, "pixel_values or vision_embeds"],
+        ["both text inputs", { pixel_values: true, input_ids: true, text_embeds: true }, "input_ids or text_embeds"],
+        ["neither text input", { pixel_values: true }, "input_ids or text_embeds"],
       ])("rejects %s before running either encoder", async (_, inputs, pair) => {
         const imageEncoder = jest.spyOn(model, "get_vision_features");
         const textEncoder = jest.spyOn(model, "get_text_features");
 
-        await expect(model({ ...inputs(), attention_mask })).rejects.toThrow(`You must specify exactly one of ${pair}`);
+        await expect(model({ ...inputs, attention_mask: true })).rejects.toThrow(`You must specify exactly one of ${pair}`);
         expect(imageEncoder).not.toHaveBeenCalled();
         expect(textEncoder).not.toHaveBeenCalled();
       });

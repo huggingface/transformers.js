@@ -1,21 +1,15 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { AutoProcessor, RawImage, Sam3Processor, Tensor } from "../../../src/transformers.js";
+import { CLIPTokenizer, RawImage, Sam3ImageProcessor, Sam3Processor, Tensor } from "../../../src/transformers.js";
 
 export default () => {
   it("prepares image and text pairs and returns the matching instance masks", async () => {
-    const files = {
-      "preprocessor_config.json": {
-        processor_class: "Sam3Processor",
-        image_processor_type: "Sam3ImageProcessor",
-        do_resize: false,
-        do_normalize: true,
-        image_mean: [0.5, 0.5, 0.5],
-        image_std: [0.5, 0.5, 0.5],
-      },
-      "tokenizer_config.json": { tokenizer_class: "CLIPTokenizer", model_max_length: 32, pad_token: "[PAD]" },
-      "tokenizer.json": {
+    const image_processor = new Sam3ImageProcessor({
+      do_resize: false,
+      do_normalize: true,
+      image_mean: [0.5, 0.5, 0.5],
+      image_std: [0.5, 0.5, 0.5],
+    });
+    const tokenizer = new CLIPTokenizer(
+      {
         model: { type: "WordLevel", vocab: { "[PAD]": 0, "[UNK]": 1, cat: 2, dragon: 3 }, unk_token: "[UNK]" },
         pre_tokenizer: { type: "Whitespace" },
         decoder: null,
@@ -23,20 +17,15 @@ export default () => {
         normalizer: null,
         added_tokens: [],
       },
-    };
-    const directory = await mkdtemp(join(tmpdir(), "transformers-sam3-"));
-    let processor;
-    try {
-      await Promise.all(Object.entries(files).map(([name, value]) => writeFile(join(directory, name), JSON.stringify(value))));
-      processor = await AutoProcessor.from_pretrained(directory, { local_files_only: true });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
+      { model_max_length: 32, pad_token: "[PAD]" },
+    );
+    const processor = new Sam3Processor({}, { image_processor, tokenizer }, null);
 
-    const image = new RawImage(new Uint8ClampedArray(18).fill(255), 3, 2, 3);
-    const { pixel_values, input_ids, attention_mask, original_sizes } = await processor([image, image], ["cat", "dragon"]);
+    const white = new RawImage(new Uint8ClampedArray(18).fill(255), 3, 2, 3);
+    const black = new RawImage(new Uint8ClampedArray(18), 3, 2, 3);
+    const { pixel_values, input_ids, attention_mask, original_sizes } = await processor([white, black], ["cat", "dragon"]);
     expect(pixel_values.dims).toEqual([2, 3, 2, 3]);
-    expect(Array.from(pixel_values.data)).toEqual(Array(36).fill(1));
+    expect(Array.from(pixel_values, (row) => Array.from(row.data))).toEqual([Array(18).fill(1), Array(18).fill(-1)]);
     expect(input_ids.tolist()).toEqual([
       [2n, ...Array(31).fill(0n)],
       [3n, ...Array(31).fill(0n)],
