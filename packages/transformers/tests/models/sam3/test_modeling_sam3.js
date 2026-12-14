@@ -19,7 +19,7 @@ export default () => {
     }, MAX_MODEL_LOAD_TIME);
 
     it(
-      "segments a text prompt and reuses vision and text features across calls",
+      "segments a text prompt and reuses vision and text embeddings across calls",
       async () => {
         const image = new RawImage(
           Uint8Array.from({ length: 28 * 28 * 3 }, (_, i) => i % 256),
@@ -38,11 +38,11 @@ export default () => {
           [28, 28],
         ]);
 
-        const vision_features = await model.get_image_features(cat);
+        const vision_embeds = await model.get_vision_features(cat);
         const truck = await processor(image, "truck");
         const freshTruck = await model(truck);
         expect(freshTruck.pred_logits.tolist()).not.toEqual(outputs.pred_logits.tolist());
-        expectSamePredictions(await model({ vision_features, input_ids: truck.input_ids, attention_mask: truck.attention_mask }), freshTruck);
+        expectSamePredictions(await model({ vision_embeds, input_ids: truck.input_ids, attention_mask: truck.attention_mask }), freshTruck);
 
         const invertedImage = new RawImage(
           Uint8Array.from(image.data, (pixel) => 255 - pixel),
@@ -52,10 +52,10 @@ export default () => {
         );
         const newCat = await processor(invertedImage, "cat");
         const freshCat = await model(newCat);
-        const text_features = await model.get_text_features(cat);
+        const text_embeds = await model.get_text_features(cat);
         expect(freshCat.pred_masks.tolist()).not.toEqual(outputs.pred_masks.tolist());
-        expectSamePredictions(await model({ pixel_values: newCat.pixel_values, text_features, attention_mask: cat.attention_mask }), freshCat);
-        expectSamePredictions(await model({ vision_features, text_features, attention_mask: cat.attention_mask }), outputs);
+        expectSamePredictions(await model({ pixel_values: newCat.pixel_values, text_embeds, attention_mask: cat.attention_mask }), freshCat);
+        expectSamePredictions(await model({ vision_embeds, text_embeds, attention_mask: cat.attention_mask }), outputs);
       },
       MAX_TEST_EXECUTION_TIME,
     );
@@ -74,12 +74,12 @@ export default () => {
     });
 
     describe("input validation", () => {
-      let pixel_values, input_ids, attention_mask, vision_features, text_features;
+      let pixel_values, input_ids, attention_mask, vision_embeds, text_embeds;
 
       beforeAll(async () => {
         const image = new RawImage(new Uint8Array(28 * 28 * 3), 28, 28, 3);
         ({ pixel_values, input_ids, attention_mask } = await processor(image, "cat"));
-        [vision_features, text_features] = await Promise.all([model.get_image_features({ pixel_values }), model.get_text_features({ input_ids, attention_mask })]);
+        [vision_embeds, text_embeds] = await Promise.all([model.get_vision_features({ pixel_values }), model.get_text_features({ input_ids, attention_mask })]);
       }, MAX_TEST_EXECUTION_TIME);
 
       afterEach(() => {
@@ -87,12 +87,12 @@ export default () => {
       });
 
       it.each([
-        ["both image inputs", () => ({ pixel_values, vision_features, input_ids }), "pixel_values or vision_features"],
-        ["neither image input", () => ({ input_ids }), "pixel_values or vision_features"],
-        ["both text inputs", () => ({ pixel_values, input_ids, text_features }), "input_ids or text_features"],
-        ["neither text input", () => ({ pixel_values }), "input_ids or text_features"],
+        ["both image inputs", () => ({ pixel_values, vision_embeds, input_ids }), "pixel_values or vision_embeds"],
+        ["neither image input", () => ({ input_ids }), "pixel_values or vision_embeds"],
+        ["both text inputs", () => ({ pixel_values, input_ids, text_embeds }), "input_ids or text_embeds"],
+        ["neither text input", () => ({ pixel_values }), "input_ids or text_embeds"],
       ])("rejects %s before running either encoder", async (_, inputs, pair) => {
-        const imageEncoder = jest.spyOn(model, "get_image_features");
+        const imageEncoder = jest.spyOn(model, "get_vision_features");
         const textEncoder = jest.spyOn(model, "get_text_features");
 
         await expect(model({ ...inputs(), attention_mask })).rejects.toThrow(`You must specify exactly one of ${pair}`);

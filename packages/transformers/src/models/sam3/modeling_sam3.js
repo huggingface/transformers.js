@@ -20,23 +20,23 @@ export class Sam3PreTrainedModel extends PreTrainedModel {}
 export class Sam3Model extends Sam3PreTrainedModel {
     /**
      * Encode an image for reuse with multiple text prompts.
-     * The caller owns the returned features and should dispose of any GPU tensors when finished.
+     * The caller owns the returned embeddings and should dispose of any GPU tensors when finished.
      * @param {Object} inputs
      * @param {Tensor} inputs.pixel_values Preprocessed images from `Sam3Processor`.
-     * @returns {Promise<Record<string, Tensor>>} Multi-scale vision features.
+     * @returns {Promise<Record<string, Tensor>>} Multi-scale vision embeddings.
      */
-    async get_image_features({ pixel_values }) {
+    async get_vision_features({ pixel_values }) {
         return await sessionRun(this.sessions.vision_encoder, { pixel_values });
     }
 
     /**
      * Encode a text prompt for reuse with multiple images.
      * The caller owns the returned tensor and should dispose of it if it resides on the GPU.
-     * Keep the attention mask to use with these features.
+     * Keep the attention mask to use with these embeddings.
      * @param {Object} inputs
      * @param {Tensor} inputs.input_ids Token IDs from `Sam3Processor`.
      * @param {Tensor} inputs.attention_mask Attention mask from `Sam3Processor`.
-     * @returns {Promise<Tensor>} Text features for the prompt.
+     * @returns {Promise<Tensor>} Text embeddings for the prompt.
      */
     async get_text_features({ input_ids, attention_mask }) {
         const { text_features } = await sessionRun(this.sessions.text_encoder, { input_ids, attention_mask });
@@ -45,39 +45,39 @@ export class Sam3Model extends Sam3PreTrainedModel {
 
     /**
      * Predict masks, boxes and scores for each image and text pair.
-     * Pass exactly one of `pixel_values` or `vision_features`, and exactly one of `input_ids` or `text_features`.
-     * Features computed inside this call are released after inference if they reside on the GPU.
-     * Features supplied by the caller can be reused across calls.
+     * Pass exactly one of `pixel_values` or `vision_embeds`, and exactly one of `input_ids` or `text_embeds`.
+     * Embeddings computed inside this call are released after inference if they reside on the GPU.
+     * Embeddings supplied by the caller can be reused across calls.
      * @param {Object} inputs
      * @param {Tensor} [inputs.pixel_values] Preprocessed images from `Sam3Processor`.
      * @param {Tensor} [inputs.input_ids] Token IDs from `Sam3Processor`.
-     * @param {Tensor} inputs.attention_mask Attention mask for the text prompt. If using cached text features, pass
+     * @param {Tensor} inputs.attention_mask Attention mask for the text prompt. If using cached text embeddings, pass
      * the same attention mask used to compute them.
-     * @param {Record<string, Tensor>} [inputs.vision_features] Cached features from `get_image_features`.
-     * @param {Tensor} [inputs.text_features] Cached features from `get_text_features`.
+     * @param {Record<string, Tensor>} [inputs.vision_embeds] Cached embeddings from `get_vision_features`.
+     * @param {Tensor} [inputs.text_embeds] Cached embeddings from `get_text_features`.
      * @returns {Promise<Sam3ImageSegmentationOutput>} Raw detector outputs.
      */
-    async forward({ pixel_values, input_ids, attention_mask, vision_features, text_features }) {
-        if ((pixel_values == null) === (vision_features == null)) {
-            throw new Error('You must specify exactly one of pixel_values or vision_features');
+    async forward({ pixel_values, input_ids, attention_mask, vision_embeds, text_embeds }) {
+        if ((pixel_values == null) === (vision_embeds == null)) {
+            throw new Error('You must specify exactly one of pixel_values or vision_embeds');
         }
-        if ((input_ids == null) === (text_features == null)) {
-            throw new Error('You must specify exactly one of input_ids or text_features');
+        if ((input_ids == null) === (text_embeds == null)) {
+            throw new Error('You must specify exactly one of input_ids or text_embeds');
         }
 
         const owned_features = [];
         try {
-            if (vision_features == null) {
-                vision_features = await this.get_image_features({ pixel_values });
-                owned_features.push(...Object.values(vision_features));
+            if (vision_embeds == null) {
+                vision_embeds = await this.get_vision_features({ pixel_values });
+                owned_features.push(...Object.values(vision_embeds));
             }
-            if (text_features == null) {
-                text_features = await this.get_text_features({ input_ids, attention_mask });
-                owned_features.push(text_features);
+            if (text_embeds == null) {
+                text_embeds = await this.get_text_features({ input_ids, attention_mask });
+                owned_features.push(text_embeds);
             }
 
             const session = this.sessions.prompt_decoder;
-            const inputs = pick({ ...vision_features, text_features, attention_mask }, session.inputNames);
+            const inputs = pick({ ...vision_embeds, text_features: text_embeds, attention_mask }, session.inputNames);
             return /** @type {Sam3ImageSegmentationOutput} */ (await sessionRun(session, inputs));
         } finally {
             for (const feature of owned_features) {
