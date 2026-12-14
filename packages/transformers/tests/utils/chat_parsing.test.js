@@ -1066,6 +1066,13 @@ describe("Response templates", () => {
       return first_tool_args(parse_response(model_out, XML_STRING_ARGS_TEMPLATE, { prefix: "", tools: set_alarm_tools({ label: schema }) })).label;
     };
 
+    it.each([["integer", "12345678901234567891"], ["number", Number("12345678901234567891")], [["integer", "number"], Number("12345678901234567891")]])("applies the %j schema to bare and quoted JSON IDs", (type, expected) => {
+      const template = { start_anchor: "<a>", fields: { tool_calls: { open: "<tool>", close: "</tool>", repeats: true, content: "json" } } };
+      const tools = set_alarm_tools({ bare: { type }, quoted: { type } });
+      const response = '<tool>{"type":"function","function":{"name":"set_alarm","arguments":{"bare":12345678901234567891,"quoted":"12345678901234567891"}}}</tool>';
+      expect(first_tool_args(parse_response(response, template, { prefix: "", tools }))).toEqual({ bare: expected, quoted: expected });
+    });
+
     it("casts declared types", () => {
       const tools = set_alarm_tools({
         count: { type: "integer" },
@@ -1500,6 +1507,12 @@ describe("Content parsers", () => {
 
   it.each(["{NaN:1}", "{Infinity:1}", "{-Infinity:1}", "[NaNx]", "[Infinity0]", "[1NaN]", '{"x":NaNfoo}', '{"x":1,NaN:2}'])("rejects malformed bare tokens: %s", (text) => {
     expect(() => json(text)).toThrow();
+    expect(json(text, { allow_non_json: true })).toBe(text);
+  });
+
+  it("rejects a truncated escaped string and preserves the original text in fallback mode", () => {
+    const text = '[12345678901234567891,"' + '\\"'.repeat(8192) + "\\";
+    expect(() => json(text)).toThrow("could not parse");
     expect(json(text, { allow_non_json: true })).toBe(text);
   });
 

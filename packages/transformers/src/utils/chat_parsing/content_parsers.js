@@ -146,7 +146,8 @@ function _quote_unsafe_integers(text) {
     if (!/\d{16}/.test(text)) return text;
     // Consume whole strings (including escapes) and whole bare tokens. Only rewrite an integer
     // followed by a value terminator, so malformed numbers and unquoted keys still fail JSON.parse.
-    return text.replace(/"(?:\\[\s\S]|[^"\\])*(?:"|$)|[^"{}[\],: \t\r\n]+/g, (token, offset) => {
+    // Consume a dangling backslash at EOF too, so a truncated string is skipped in one match.
+    return text.replace(/"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|[^"{}[\],: \t\r\n]+/g, (token, offset) => {
         if (/^-?[1-9]\d{15,}$/.test(token) && !Number.isSafeInteger(Number(token))) {
             let end = offset + token.length;
             while (end < text.length && /[ \t\r\n]/.test(text[end])) ++end;
