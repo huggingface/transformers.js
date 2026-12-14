@@ -28,12 +28,14 @@ function ascii_digits(text) {
 /**
  * Python's `int(text)`: optional sign, digits with optional single underscores, surrounding whitespace.
  * @param {string} text
- * @returns {number}
+ * @returns {number|string} A safe integer, or its exact normalized text outside the safe range.
  */
 export function to_int(text) {
     const value = ascii_digits(text.trim());
     if (!/^[+-]?\d+(?:_\d+)*$/.test(value)) throw new Error(`invalid literal for int(): ${JSON.stringify(text)}`);
-    return Number(value.replaceAll('_', ''));
+    const digits = value.replaceAll('_', '');
+    const number = Number(digits);
+    return Number.isSafeInteger(number) ? number : digits;
 }
 
 const DIGITS = String.raw`\d(?:_?\d)*`;
@@ -139,6 +141,21 @@ function _revive_non_finite(_key, value) {
     return value;
 }
 
+function _quote_unsafe_integers(text) {
+    // Even the smallest unsafe integer has 16 digits. Most responses need no token scan.
+    if (!/\d{16}/.test(text)) return text;
+    // Consume whole strings (including escapes) and whole bare tokens. Only rewrite an integer
+    // followed by a value terminator, so malformed numbers and unquoted keys still fail JSON.parse.
+    return text.replace(/"(?:\\[\s\S]|[^"\\])*(?:"|$)|[^"{}[\],: \t\r\n]+/g, (token, offset) => {
+        if (/^-?[1-9]\d{15,}$/.test(token) && !Number.isSafeInteger(Number(token))) {
+            let end = offset + token.length;
+            while (end < text.length && /[ \t\r\n]/.test(text[end])) ++end;
+            if (end === text.length || ',]}'.includes(text[end])) return `"${token}"`;
+        }
+        return token;
+    });
+}
+
 /**
  * JSON parser with optional dialect knobs for LLM-emitted quirks. Like Python's `json.loads`, it accepts
  * `NaN`, `Infinity` and `-Infinity`.
@@ -176,6 +193,7 @@ function _json(text, args) {
         working = working.replace(`${LAX_OPEN}${i}${LAX_CLOSE}`, () => JSON.stringify(captured[i]));
     }
 
+    working = _quote_unsafe_integers(working);
     try {
         return JSON.parse(working);
     } catch (error) {

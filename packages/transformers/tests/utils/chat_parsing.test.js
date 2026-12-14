@@ -1475,6 +1475,29 @@ describe("Response templates", () => {
 describe("Content parsers", () => {
   const json = (text, args = {}) => CONTENT_PARSERS.json(text, args);
 
+  it.each(["9007199254740991", "-9007199254740991", "9007199254740992", "-9007199254740992", "12345678901234567891", "9".repeat(310)])("preserves the integer %s in json and int regions", (text) => {
+    const expected = Number.isSafeInteger(Number(text)) ? Number(text) : text;
+    for (const content of ["int", "json"]) {
+      const template = { start_anchor: "<a>", fields: { data: { open: "<v>", close: "</v>", content } } };
+      expect(parse_response(`<v>${text}</v>`, template, { prefix: "" }).data).toBe(expected);
+    }
+  });
+
+  it("normalizes signed Unicode digits and separators before returning an unsafe int", () => {
+    expect(parse_content(" -９_007199254740993 ", "int", {})).toBe("-9007199254740993");
+  });
+
+  it("preserves nested IDs alongside floats, escaped strings and non-finite values", () => {
+    const id = "12345678901234567891";
+    const text = `quoted: "${id}", slash: \\`;
+    expect(json(`{"ids":[${id},-${id}],"text":${JSON.stringify(text)},"numbers":[${id}.0,1e20,NaN]}`)).toEqual({ ids: [id, `-${id}`], text, numbers: [Number(id), 1e20, NaN] });
+  });
+
+  it.each(["{12345678901234567891:0}", "[012345678901234567891]", "[12345678901234567891e]"])("keeps invalid JSON invalid: %s", (text) => {
+    expect(() => json(text)).toThrow();
+    expect(json(text, { allow_non_json: true })).toBe(text);
+  });
+
   it.each(["{NaN:1}", "{Infinity:1}", "{-Infinity:1}", "[NaNx]", "[Infinity0]", "[1NaN]", '{"x":NaNfoo}', '{"x":1,NaN:2}'])("rejects malformed bare tokens: %s", (text) => {
     expect(() => json(text)).toThrow();
     expect(json(text, { allow_non_json: true })).toBe(text);
