@@ -1530,4 +1530,50 @@ describe("Content parsers", () => {
     expect(CONTENT_PARSERS["xml-inline"](text, { ...args, merge_duplicates: true })).toEqual({ x: expected });
     expect(CONTENT_PARSERS["xml-inline"](text, args)).toEqual({ x: values.at(-1) });
   });
+
+  it("keeps unsafe integers lossless in json and int parsers while keeping safe numbers and python-call-list behavior", () => {
+    const big = "12345678901234567891";
+    const negBig = "-12345678901234567891";
+
+    expect(json(`{"user_id":${big},"neg":${negBig},"safe":${Number.MAX_SAFE_INTEGER},"min_safe":${Number.MIN_SAFE_INTEGER},"float":1.5,"exp":1e20,"str":"${big}"}`)).toEqual({
+      user_id: big,
+      neg: negBig,
+      safe: Number.MAX_SAFE_INTEGER,
+      min_safe: Number.MIN_SAFE_INTEGER,
+      float: 1.5,
+      exp: 1e20,
+      str: big,
+    });
+    const withNonFinite = json(`{"user_id":${big},"score":NaN}`);
+    expect(withNonFinite.user_id).toBe(big);
+    expect(withNonFinite.score).toBeNaN();
+
+    expect(parse_content(big, "int", {})).toBe(big);
+    expect(parse_content(negBig, "int", {})).toBe(negBig);
+    expect(parse_content("12_345_678_901_234_567_891", "int", {})).toBe(big);
+    expect(parse_content(String(Number.MAX_SAFE_INTEGER), "int", {})).toBe(Number.MAX_SAFE_INTEGER);
+
+    expect(() => parse_content(`[get_user(id=${big})]`, "python-call-list", {})).toThrow("integer literal is out of range");
+
+    const template = {
+      start_anchor: "[BEGIN]",
+      fields: {
+        data: { open: "<j>", close: "</j>", content: "json" },
+        count: { open: "<i>", close: "</i>", content: "int" },
+        tool_calls: {
+          open: "<call>",
+          close: "</call>",
+          repeats: true,
+          content: "xml-inline",
+          transform: { type: "function", function: { name: "lookup", arguments: "{content}" } },
+          content_args: { tag_pattern: "<(?P<key>\\w+)>(?P<value>.*?)</\\w+>" },
+        },
+      },
+    };
+    const tools = [{ type: "function", function: { name: "lookup", parameters: { type: "object", properties: { user_id: { type: "integer" }, limit: { type: "integer" } } } } }];
+    const parsed = parse_response(`<j>{"user_id":${big}}</j><i>${big}</i><call><user_id>${big}</user_id><limit>5</limit></call>`, template, { prefix: "", tools });
+    expect(parsed.data).toEqual({ user_id: big });
+    expect(parsed.count).toBe(big);
+    expect(parsed.tool_calls[0].function.arguments).toEqual({ user_id: big, limit: 5 });
+  });
 });

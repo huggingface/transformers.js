@@ -689,6 +689,9 @@ export class PreTrainedTokenizer
      * Regions with `content: "python-call-list"` (e.g. `[get_weather(city='Paris', days=2)]`) are parsed with a
      * strict grammar of keyword-argument calls, without evaluating them; anything else is an error for the region.
      *
+     * Integers beyond `Number.MAX_SAFE_INTEGER` are preserved as their original digit strings in `json` and `int`
+     * regions and in schema-typed tool-call arguments, while `python-call-list` rejects them as out of range.
+     *
      * **Example:** Parse a generated response.
      *
      * ```javascript

@@ -27,13 +27,16 @@ function ascii_digits(text) {
 
 /**
  * Python's `int(text)`: optional sign, digits with optional single underscores, surrounding whitespace.
+ * Integers outside `Number.MAX_SAFE_INTEGER` are returned as their normalized digit string to avoid precision loss.
  * @param {string} text
- * @returns {number}
+ * @returns {number|string}
  */
 export function to_int(text) {
     const value = ascii_digits(text.trim());
     if (!/^[+-]?\d+(?:_\d+)*$/.test(value)) throw new Error(`invalid literal for int(): ${JSON.stringify(text)}`);
-    return Number(value.replaceAll('_', ''));
+    const normalized = value.replaceAll('_', '');
+    const number = Number(normalized);
+    return Number.isSafeInteger(number) ? number : normalized;
 }
 
 const DIGITS = String.raw`\d(?:_?\d)*`;
@@ -130,6 +133,43 @@ function _replace_non_finite(text) {
     return replaced ? out : null;
 }
 
+const JSON_NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+
+/**
+ * Quote integer literals outside `Number.isSafeInteger` before `JSON.parse` so 64-bit IDs and similar
+ * large integers are preserved as their original digit strings instead of being silently rounded.
+ * @param {string} text
+ * @returns {string}
+ */
+function _quote_unsafe_integers(text) {
+    let out = '';
+    for (let i = 0; i < text.length; ++i) {
+        const char = text[i];
+        if (char === '"') {
+            const start = i++;
+            while (i < text.length && text[i] !== '"') {
+                if (text[i] === '\\') ++i;
+                ++i;
+            }
+            out += text.slice(start, i + 1);
+            continue;
+        }
+        if (char === '-' || (char >= '0' && char <= '9')) {
+            JSON_NUMBER.lastIndex = i;
+            const match = JSON_NUMBER.exec(text);
+            if (match !== null) {
+                const raw = match[0];
+                const is_integer = !raw.includes('.') && !raw.includes('e') && !raw.includes('E');
+                out += is_integer && !Number.isSafeInteger(Number(raw)) ? JSON.stringify(raw) : raw;
+                i += raw.length - 1;
+                continue;
+            }
+        }
+        out += char;
+    }
+    return out;
+}
+
 function _revive_non_finite(_key, value) {
     if (typeof value === 'string') {
         if (value.startsWith('s:')) return value.slice(2);
@@ -176,10 +216,11 @@ function _json(text, args) {
         working = working.replace(`${LAX_OPEN}${i}${LAX_CLOSE}`, () => JSON.stringify(captured[i]));
     }
 
+    const prepared = _quote_unsafe_integers(working);
     try {
-        return JSON.parse(working);
+        return JSON.parse(prepared);
     } catch (error) {
-        const non_finite = _replace_non_finite(working);
+        const non_finite = _replace_non_finite(prepared);
         if (non_finite !== null) {
             try {
                 return JSON.parse(non_finite, _revive_non_finite);
