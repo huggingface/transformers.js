@@ -50,6 +50,8 @@ function encodePrompts(tokenizer, text, image_count) {
         throw new Error('SAM 3 requires one non-empty text prompt per image.');
     }
 
+    // Python pads prompts to 32 tokens. We also truncate longer prompts to fit the exported text encoder.
+    // https://github.com/huggingface/transformers/blob/e68083bdf4035ba6d75976a3b7ce15c98a61f278/src/transformers/models/sam3/processing_sam3.py#L152
     const inputs = tokenizer(prompts, { padding: 'max_length', max_length: 32, truncation: true });
     if (tokenizer.eos_token_id == null) return inputs;
 
@@ -94,6 +96,8 @@ export class Sam3Processor extends Processor {
      * each mask is a two-dimensional boolean tensor. Images with no matches have empty arrays.
      */
     post_process_instance_segmentation(outputs, { threshold = 0.3, mask_threshold = 0.5, target_sizes = null } = {}) {
+        // Masks stay boolean here. Python casts them to torch.long (int64).
+        // https://github.com/huggingface/transformers/blob/e68083bdf4035ba6d75976a3b7ce15c98a61f278/src/transformers/models/sam3/image_processing_sam3.py#L887-L937
         const { pred_logits, presence_logits, pred_boxes, pred_masks } = outputs;
         validateOutputDtypes(outputs);
         validateTargetSizes(target_sizes, pred_logits.dims[0]);
