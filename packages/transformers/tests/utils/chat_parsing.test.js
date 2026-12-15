@@ -1066,7 +1066,11 @@ describe("Response templates", () => {
       return first_tool_args(parse_response(model_out, XML_STRING_ARGS_TEMPLATE, { prefix: "", tools: set_alarm_tools({ label: schema }) })).label;
     };
 
-    it.each([["integer", "12345678901234567891"], ["number", Number("12345678901234567891")], [["integer", "number"], Number("12345678901234567891")]])("applies the %j schema to bare and quoted JSON IDs", (type, expected) => {
+    it.each([
+      ["integer", "12345678901234567891"],
+      ["number", Number("12345678901234567891")],
+      [["integer", "number"], Number("12345678901234567891")],
+    ])("applies the %j schema to bare and quoted JSON IDs", (type, expected) => {
       const template = { start_anchor: "<a>", fields: { tool_calls: { open: "<tool>", close: "</tool>", repeats: true, content: "json" } } };
       const tools = set_alarm_tools({ bare: { type }, quoted: { type } });
       const response = '<tool>{"type":"function","function":{"name":"set_alarm","arguments":{"bare":12345678901234567891,"quoted":"12345678901234567891"}}}</tool>';
@@ -1514,6 +1518,20 @@ describe("Content parsers", () => {
     const text = '[12345678901234567891,"' + '\\"'.repeat(8192) + "\\";
     expect(() => json(text)).toThrow("could not parse");
     expect(json(text, { allow_non_json: true })).toBe(text);
+  });
+
+  it("handles multi-megabyte quoted strings containing long digit runs without stack overflow", () => {
+    const value = "9007199254740993" + "a".repeat(8 * 1024 * 1024);
+    const text = JSON.stringify(value);
+    expect(json(text)).toBe(value);
+    expect(json(text, { allow_non_json: true })).toBe(value);
+  });
+
+  it("handles multi-megabyte bare digit tokens without stack overflow", () => {
+    const digits = "9".repeat(8 * 1024 * 1024);
+    expect(json(digits)).toBe(digits);
+    expect(json(`${digits}.0`)).toBe(Infinity);
+    expect(() => json(`-${digits}a`)).toThrow("could not parse");
   });
 
   it("preserves every original string while reviving non-finite values", () => {

@@ -144,17 +144,44 @@ function _revive_non_finite(_key, value) {
 function _quote_unsafe_integers(text) {
     // Even the smallest unsafe integer has 16 digits. Most responses need no token scan.
     if (!/\d{16}/.test(text)) return text;
-    // Consume whole strings (including escapes) and whole bare tokens. Only rewrite an integer
-    // followed by a value terminator, so malformed numbers and unquoted keys still fail JSON.parse.
-    // Consume a dangling backslash at EOF too, so a truncated string is skipped in one match.
-    return text.replace(/"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|[^"{}[\],: \t\r\n]+/g, (token, offset) => {
-        if (/^-?[1-9]\d{15,}$/.test(token) && !Number.isSafeInteger(Number(token))) {
-            let end = offset + token.length;
-            while (end < text.length && /[ \t\r\n]/.test(text[end])) ++end;
-            if (end === text.length || ',]}'.includes(text[end])) return `"${token}"`;
+
+    const tokens = /"|[^"{}[\],: \t\r\n]+/g;
+    let out = '',
+        last = 0,
+        match;
+
+    while ((match = tokens.exec(text)) !== null) {
+        const token = match[0];
+
+        // Skip quoted strings in a loop (including escapes and truncated strings) so long strings
+        // never accumulate regex backtracking state or trigger repeated suffix scans.
+        if (token === '"') {
+            let i = tokens.lastIndex;
+            while (i < text.length) {
+                const ch = text[i++];
+                if (ch === '"') break;
+                if (ch === '\\') ++i;
+            }
+            tokens.lastIndex = i;
+            continue;
         }
-        return token;
-    });
+
+        if (token.length < 16 || !/^-?[1-9]\d*$/.test(token) || Number.isSafeInteger(Number(token))) {
+            continue;
+        }
+
+        // Only rewrite integers followed by a value terminator, so malformed numbers and unquoted
+        // object keys still fail JSON.parse.
+        let end = tokens.lastIndex;
+        while (end < text.length && /[ \t\r\n]/.test(text[end])) ++end;
+
+        if (end === text.length || ',]}'.includes(text[end])) {
+            out += text.slice(last, match.index) + '"' + token + '"';
+            last = tokens.lastIndex;
+        }
+    }
+
+    return last === 0 ? text : out + text.slice(last);
 }
 
 /**
