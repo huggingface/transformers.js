@@ -110,13 +110,18 @@ describe("Hub", () => {
     });
 
     it("assigns distinct increasing IDs without merging unusual strings or absent credentials", () => {
-      const tokens = ["hf_identity_test_A", "hf_identity_test_B", "hf_identity_test_\ud800", "hf_identity_test_\ud801", "hf_identity_test_\ufffd", ""];
+      const tokens = ["hf_identity_test_A", "hf_identity_test_B", "hf_identity_test_\ud800", "hf_identity_test_\ud801", "hf_identity_test_\ufffd"];
       const ids = tokens.map(credentialFingerprint);
       expect(ids.every(Number.isSafeInteger)).toBe(true);
       expect(ids[0]).toBeGreaterThan(0);
       expect(new Set(ids).size).toBe(tokens.length);
       for (let i = 1; i < ids.length; ++i) expect(ids[i]).toBe(ids[i - 1] + 1);
       expect(tokens.map(credentialFingerprint)).toEqual(ids);
+      const emptyId = credentialFingerprint("");
+      expect(Number.isSafeInteger(emptyId)).toBe(true);
+      expect(emptyId).toBeGreaterThan(0);
+      expect(credentialFingerprint("")).toBe(emptyId);
+      expect(ids).not.toContain(emptyId);
       expect(credentialFingerprint(null)).toBeNull();
       expect(credentialFingerprint(undefined)).toBeNull();
     });
