@@ -86,19 +86,49 @@ describe("filesystem cache mutations", () => {
   });
 
   it("cleans a failed staged stream without leaving temporary files", async () => {
+    let failSource;
     const body = new ReadableStream({
       start(controller) {
-        controller.enqueue(new Uint8Array([1]));
-        controller.error(new Error("stream failed"));
+        failSource = () => controller.error(new Error("stream failed"));
       },
     });
+    let closed;
+    const cleanupEvents = [];
+    const createWriteStream = fs.createWriteStream.bind(fs);
+    jest.spyOn(fs, "createWriteStream").mockImplementationOnce((path) => {
+      const stream = createWriteStream(path, {
+        fs: {
+          ...fs,
+          open(...args) {
+            failSource();
+            // Let the pipeline observe the failed source before opening the temp file.
+            setImmediate(() => fs.open(...args));
+          },
+        },
+      });
+      closed = new Promise((resolve) =>
+        stream.once("close", () => {
+          cleanupEvents.push("close");
+          resolve();
+        }),
+      );
+      const unlink = fs.promises.unlink.bind(fs.promises);
+      jest.spyOn(fs.promises, "unlink").mockImplementation((target) => {
+        if (target === path) cleanupEvents.push("unlink payload");
+        return unlink(target);
+      });
+      return stream;
+    });
     await expect(cache.put(key, new Response(body))).rejects.toThrow("stream failed");
+    await closed;
+    expect(cleanupEvents).toEqual(["close", "unlink payload"]);
     expect(await debris()).toEqual([]);
     await cache.put(key, new Response("retry"));
     expect(await (await cache.match(key)).text()).toBe("retry");
   });
 
-  it("keeps cache reads usable when the directory is read-only", async () => {
+  const permissionTest = process.platform === "win32" || process.getuid?.() === 0 ? it.skip : it;
+  permissionTest("keeps cache reads usable when the directory is read-only", async () => {
     await cache.put(key, new Response("read-only"));
     const parent = dirname(cache.resolve(key).filePath);
     await fs.promises.chmod(parent, 0o555);
