@@ -3,7 +3,8 @@ import { jest } from "@jest/globals";
 // Regression tests for https://github.com/huggingface/transformers.js/issues/1806:
 // auxiliary operator sessions (TensorOpRegistry) must not fall back to ORT's
 // default provider list in web environments (which may probe a GPU adapter even
-// when the main model is pinned to WASM), and must be overridable by consumers.
+// when the main model is pinned to WASM). The registry is internal: its
+// session_options are read when each operator session is created.
 
 jest.unstable_mockModule("../../src/backends/onnx.js", () => ({
   createInferenceSession: jest.fn(async () => ({ run: async (feed) => feed })),
@@ -81,7 +82,9 @@ describe("TensorOpRegistry.session_options", () => {
     expect(createInferenceSession.mock.calls.at(-1)[1]).toEqual({});
   }, 2000);
 
-  it("is overridable by consumers", async () => {
+  it("reads session_options when each operator session is created", async () => {
+    // internal behavior, not a public override surface: a change to
+    // session_options only affects operators that are not yet initialised
     const { TensorOpRegistry } = await import("../../src/ops/registry.js");
     const original = TensorOpRegistry.session_options;
     try {

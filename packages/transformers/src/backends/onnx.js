@@ -97,6 +97,18 @@ let defaultDevices;
 let ONNX;
 const ORT_SYMBOL = Symbol.for('onnxruntime');
 
+/**
+ * Default session options for auxiliary operator sessions (see ops/registry.js).
+ * Only assigned inside the bundled onnxruntime-web selection below: runtimes
+ * that inject their own ONNX object via `Symbol.for('onnxruntime')` and Node
+ * keep empty options, so ORT's own defaults apply even though their `env.wasm`
+ * may be populated. Internal to this module (exported for the registry and its
+ * unit tests), not public API.
+ *
+ * @type {import('onnxruntime-common').InferenceSession.SessionOptions}
+ */
+let auxSessionOptions = {};
+
 if (ORT_SYMBOL in globalThis) {
     // If the JS runtime exposes their own ONNX runtime, use it
     ONNX = globalThis[ORT_SYMBOL];
@@ -143,20 +155,17 @@ if (ORT_SYMBOL in globalThis) {
 
     supportedDevices.push('wasm');
     defaultDevices = ['wasm'];
+    auxSessionOptions = Object.freeze({ executionProviders: [...defaultDevices] });
 }
 
 /**
- * Default session options for auxiliary operator sessions (see ops/registry.js).
- * Keyed off the backend's built-in Web selection: only the bundled
- * onnxruntime-web path pins WASM (matching its own `defaultDevices`); runtimes
- * that inject their own ONNX object via `Symbol.for('onnxruntime')` and Node
- * keep empty options, so ORT's own defaults apply even though their `env.wasm`
- * may be populated. Evaluated once at module load (the selection above runs
- * before this statement).
+ * Internal default for auxiliary operator sessions (see ops/registry.js):
+ * empty unless the selection above took the bundled onnxruntime-web path.
+ * Exported for the registry and its unit tests, not public API.
  *
  * @type {import('onnxruntime-common').InferenceSession.SessionOptions}
  */
-export const AUX_SESSION_OPTIONS = Object.freeze(ONNX === ONNX_WEB ? { executionProviders: [...defaultDevices] } : {});
+export const AUX_SESSION_OPTIONS = auxSessionOptions;
 
 /**
  * Get the list of devices supported in the current environment, sorted by priority/performance.

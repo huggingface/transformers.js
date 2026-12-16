@@ -28,6 +28,21 @@ describe("AUX_SESSION_OPTIONS (real backend selection)", () => {
     expect(AUX_SESSION_OPTIONS).toEqual({});
   });
 
+  it("stays empty when the injected runtime IS the bundled onnxruntime-web module (no load-time crash)", async () => {
+    // Repro from the PR review: `globalThis[Symbol.for('onnxruntime')] =
+    // await import('onnxruntime-web/webgpu')` before importing the library.
+    // The injected namespace is then the same module instance the backend
+    // bundles, so the options must be assigned only inside the bundled Web
+    // selection branch, never from a general constructor.
+    jest.unstable_mockModule("onnxruntime-web/webgpu", () => ({
+      InferenceSession: class {},
+      env: { wasm: { proxy: false }, logLevel: "warning" },
+    }));
+    globalThis[ORT_SYMBOL] = await import("onnxruntime-web/webgpu");
+    const { AUX_SESSION_OPTIONS } = await import("../../src/backends/onnx.js");
+    expect(AUX_SESSION_OPTIONS).toEqual({});
+  });
+
   it("pins WASM when the bundled onnxruntime-web backend is selected", async () => {
     // web selection: not Node (mocked apis), no injected ONNX object
     jest.unstable_mockModule("../../src/env.js", () => {
