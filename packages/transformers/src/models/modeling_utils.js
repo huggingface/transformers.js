@@ -969,6 +969,14 @@ export class PreTrainedModel extends Callable {
             model_inputs = this.prepare_inputs_for_generation(all_input_ids, model_inputs, generation_config);
             outputs = await this.forward(model_inputs);
 
+            if (outputs.stop === true) {
+                // A model may find, only at this step, that it has nothing left to decode
+                // (e.g. a streaming input ran out). Stop here, before sampling: no logits
+                // processor, stopping criterion or streamer sees a step the decoder never
+                // ran, and the caller gets no token the decoder did not produce.
+                break;
+            }
+
             if (generation_config.return_dict_in_generate) {
                 if (generation_config.output_attentions) {
                     // Get attentions if they are present

@@ -5,7 +5,6 @@ import { Tensor, ones } from '../../utils/tensor.js';
 import { DataTypeMap } from '../../utils/dtypes.js';
 import { pick } from '../../utils/core.js';
 import { DynamicCache } from '../../cache_utils.js';
-import { StoppingCriteria, StoppingCriteriaList } from '../../generation/stopping_criteria.js';
 
 // Causal conv padding constants
 const CONV1_LEFT_PAD = 2;
@@ -182,22 +181,6 @@ function addAudioEmbeddings(s, inputs_embeds, current_len) {
     s.audio_consumed += current_len - remaining;
 }
 
-/**
- * Stopping criterion that triggers when the audio stream is exhausted
- * and all buffered audio embeddings have been consumed.
- * @private
- */
-class AudioExhaustedCriteria extends StoppingCriteria {
-    constructor(enc_state) {
-        super();
-        this._s = enc_state;
-    }
-    _call(input_ids) {
-        const done = this._s.stream_exhausted && this._s.audio_embed_queue.length === 0;
-        return input_ids.map(() => done);
-    }
-}
-
 export class VoxtralRealtimePreTrainedModel extends PreTrainedModel {
     forward_params = ['input_ids', 'attention_mask', 'position_ids', 'past_key_values'];
 }
@@ -210,6 +193,15 @@ export class VoxtralRealtimeForConditionalGeneration extends VoxtralRealtimePreT
         if (enc) {
             // Fill audio buffer and embed tokens with audio
             await fillAudioBuffer(enc, enc.audio_consumed + current_len);
+            if (enc.audio_embed_total_tokens - enc.audio_consumed < current_len) {
+                // The stream ended before this step: there is no audio embedding for these
+                // positions, and the decoder was never trained on a text embedding alone.
+                // Signal the loop to stop before it samples, rather than decode this step:
+                // no logits processor, stopping criterion or streamer sees it, and the
+                // caller gets no token the decoder did not produce. (The Python
+                // implementation stops at the same read of the chunk generator.)
+                return { stop: true };
+            }
         }
 
         const { inputs_embeds } = await sessionRun(this.sessions['embed_tokens'], { input_ids });
@@ -225,7 +217,7 @@ export class VoxtralRealtimeForConditionalGeneration extends VoxtralRealtimePreT
         return await sessionRun(session, fixed);
     }
 
-    async generate({ input_features, stopping_criteria: userStoppingCriteria, ...kwargs }) {
+    async generate({ input_features, ...kwargs }) {
         if (!input_features) {
             throw new Error('input_features (generator/iterable) must be provided');
         }
@@ -233,12 +225,10 @@ export class VoxtralRealtimeForConditionalGeneration extends VoxtralRealtimePreT
         const enc_state = createEncoderState(this, input_features);
         states.set(this, enc_state);
 
-        const stopping_criteria = new StoppingCriteriaList();
-        stopping_criteria.push(new AudioExhaustedCriteria(enc_state));
-        if (userStoppingCriteria) stopping_criteria.extend(userStoppingCriteria);
-
         try {
-            return await super.generate({ ...kwargs, stopping_criteria });
+            // The last step is stopped by `forward`'s `{ stop: true }`, inside the shared
+            // loop and before any processor, criterion or the streamer runs.
+            return await super.generate(kwargs);
         } finally {
             // Cleanup encoder state
             enc_state.enc_kv_cache.dispose();
