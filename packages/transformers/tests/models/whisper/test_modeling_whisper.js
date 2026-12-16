@@ -141,80 +141,165 @@ export default () => {
       );
     });
 
-    describe("token timestamps from a fixed attention", () => {
-      // One layer, one alignment head, no median filter: what the time warping sees is the attention below.
-      // Rows: <|startoftranscript|> <|en|> <|transcribe|> A B C, which predict the tokens one later:
-      // the third row predicts the first word, A. Each row is given as [first frame, end frame, weight] spans.
-      const extract = (rows, num_frames, total_frames = 150) => {
-        const data = new Float32Array(rows.length * total_frames);
-        rows.forEach((spans, r) => {
-          for (const [from, to, weight] of spans) data.fill(weight, r * total_frames + from, r * total_frames + to);
-        });
-        const outputs = {
-          cross_attentions: [[new Tensor("float32", data, [1, 1, rows.length, total_frames])]],
-          sequences: new Tensor("int64", new BigInt64Array(rows.length + 1), [1, rows.length + 1]),
-        };
-        const stub = { config: { decoder_layers: 1, median_filter_width: 1 } };
-        const timestamps = WhisperForConditionalGeneration.prototype._extract_token_timestamps.call(stub, outputs, [[0, 0]], num_frames, 0.02, 3);
-        return Array.from(timestamps.data);
+    describe("token timestamps at the generation callers", () => {
+      // Replaces the decoder pass (the `super.generate` that Whisper's `generate` calls) for one test.
+      const with_scripted_decoder = async (script, run) => {
+        const parent = Object.getPrototypeOf(WhisperForConditionalGeneration.prototype);
+        let calls = 0;
+        parent.generate = async (args) => script(args, ++calls);
+        try {
+          await run();
+        } finally {
+          delete parent.generate;
+        }
+        return calls;
       };
-      const prompt = [[[0, 150, 0.01]], [[0, 150, 0.01]]];
+      const ids = (tokens) =>
+        new Tensor(
+          "int64",
+          BigInt64Array.from(tokens, (t) => BigInt(t)),
+          [1, tokens.length],
+        );
 
-      it("a word after a pause starts at its peak, not in the pause", () => {
-        // 1 s of silence (frames 0-49), where the row for A attends weakly, then A at 1.0 s, B at 1.4 s, C at 1.8 s.
-        // Where A's run starts is frame 0; its strongest stretch starts at frame 50.
-        const rows = [
-          ...prompt,
-          [
-            [0, 50, 0.3],
-            [50, 70, 1],
-          ],
-          [[70, 90, 1]],
-          [[90, 110, 1]],
-          [[110, 150, 1]],
-        ];
-        const [sot, lang, task, a, b, c, eot] = extract(rows, 150);
-        expect([sot, lang, task]).toEqual([0, 0, 0]);
-        expect(a).toBeCloseTo(0.9, 5); // 0.2 s before the middle of the strongest 11 frames
-        expect(b).toBeCloseTo(1.4, 5);
-        expect(c).toBeCloseTo(1.8, 5);
-        expect(eot).toBeCloseTo(2.2, 5);
-      });
+      it(
+        "one mel frame aligns one encoder frame",
+        async () => {
+          const { decoder_layers } = model.config;
+          const frames = 1500;
+          let outputs;
+          await with_scripted_decoder(
+            ({ decoder_input_ids }) => {
+              const tokens = [...decoder_input_ids.map(Number), 400, 401, 402];
+              // Every row's attention peaks late in the padded segment.
+              const rows = tokens.length - 1;
+              const data = new Float32Array(rows * frames);
+              for (let r = 0; r < rows; ++r) data.fill(1, r * frames + 1000 + r * 50, r * frames + 1050 + r * 50);
+              const layer = new Tensor("float32", data, [1, 1, rows, frames]);
+              return { sequences: ids(tokens), cross_attentions: [Array.from({ length: decoder_layers }, () => layer)] };
+            },
+            async () => {
+              outputs = await model.generate({
+                inputs: full([1, 80, 3000], 0.0),
+                num_frames: 1,
+                return_token_timestamps: true,
+                alignment_heads: [[0, 0]],
+                max_new_tokens: 3,
+              });
+            },
+          );
+          const timestamps = outputs.token_timestamps.tolist()[0];
+          expect(timestamps.every((t) => t === 0)).toBe(true); // finite, and only the first frame
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
 
-      it("ignores a peak in the padding", () => {
-        // The audio ends at frame 100 (2.0 s); after it, the last row has its strongest stretch in the padding.
-        const rows = [
-          ...prompt,
-          [[0, 20, 1]],
-          [[20, 50, 1]],
-          [[50, 80, 1]],
-          [
-            [80, 100, 0.5],
-            [120, 140, 1],
-          ],
-        ];
-        expect(extract(rows, 150).at(-1)).toBeCloseTo(2.3, 5); // the padding, when it's included
-        expect(extract(rows, 100).at(-1)).toBeCloseTo(1.6, 5); // the audio alone
-      });
-
-      it("aligns a single frame of audio instead of the whole padded segment", () => {
-        const rows = [
-          ...prompt,
-          [[0, 20, 1]],
-          [[20, 50, 1]],
-          [[50, 80, 1]],
-          [
-            [80, 100, 0.5],
-            [120, 140, 1],
-          ],
-        ];
-        expect(extract(rows, 1)).toEqual([0, 0, 0, 0, 0, 0, 0]);
-        expect(() => extract(rows, 0)).toThrow("`num_frames` must be at least 1");
-      });
+      it(
+        "the seek loop stops at the end of the audio",
+        async () => {
+          const { no_timestamps_token_id, eos_token_id } = model.generation_config;
+          const timestamp_begin = no_timestamps_token_id + 1;
+          const eos = Array.isArray(eos_token_id) ? eos_token_id[0] : eos_token_id;
+          // 4 mel frames of audio in 8 frames of features. The decoder ends a segment at <|0.04|>,
+          // which is mel frame 4, so the next pass would start in the padding.
+          const calls = await with_scripted_decoder(
+            ({ decoder_input_ids }) => ids([...decoder_input_ids.map(Number), timestamp_begin, 400, timestamp_begin + 2, timestamp_begin + 2, eos]),
+            () =>
+              model.generate({
+                inputs: full([1, 80, 8], 0.0),
+                num_frames: 4,
+                return_timestamps: true,
+              }),
+          );
+          expect(calls).toBe(1);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
     });
 
     afterAll(async () => {
       await model?.dispose();
     }, MAX_MODEL_DISPOSE_TIME);
+  });
+
+  describe("Whisper token timestamps from a fixed attention", () => {
+    // One layer, one alignment head and (unless a test says otherwise) no median filter: what the time
+    // warping sees is the attention below.
+    // Rows: <|startoftranscript|> <|en|> <|transcribe|> A B C, which predict the tokens one later:
+    // the third row predicts the first word, A. Each row is given as [first frame, end frame, weight] spans.
+    const extract = (rows, num_frames, total_frames = 150, median_filter_width = 1) => {
+      const data = new Float32Array(rows.length * total_frames);
+      rows.forEach((spans, r) => {
+        for (const [from, to, weight] of spans) data.fill(weight, r * total_frames + from, r * total_frames + to);
+      });
+      const outputs = {
+        cross_attentions: [[new Tensor("float32", data, [1, 1, rows.length, total_frames])]],
+        sequences: new Tensor("int64", new BigInt64Array(rows.length + 1), [1, rows.length + 1]),
+      };
+      const stub = { config: { decoder_layers: 1, median_filter_width } };
+      const timestamps = WhisperForConditionalGeneration.prototype._extract_token_timestamps.call(stub, outputs, [[0, 0]], num_frames, 0.02, 3);
+      return Array.from(timestamps.data);
+    };
+    const prompt = [[[0, 150, 0.01]], [[0, 150, 0.01]]];
+
+    it("a word after a pause starts at its peak, not in the pause", () => {
+      // 1 s of silence (frames 0-49), where the row for A attends weakly, then A at 1.0 s, B at 1.4 s, C at 1.8 s.
+      // Where A's run starts is frame 0; its strongest stretch starts at frame 50.
+      const rows = [
+        ...prompt,
+        [
+          [0, 50, 0.3],
+          [50, 70, 1],
+        ],
+        [[70, 90, 1]],
+        [[90, 110, 1]],
+        [[110, 150, 1]],
+      ];
+      const [sot, lang, task, a, b, c, eot] = extract(rows, 150);
+      expect([sot, lang, task]).toEqual([0, 0, 0]);
+      expect(a).toBeCloseTo(0.9, 5); // 0.2 s before the middle of the strongest 11 frames
+      expect(b).toBeCloseTo(1.4, 5);
+      expect(c).toBeCloseTo(1.8, 5);
+      expect(eot).toBeCloseTo(2.2, 5);
+    });
+
+    it("ignores a peak in the padding", () => {
+      // The audio ends at frame 100 (2.0 s); after it, the last row has its strongest stretch in the padding.
+      const rows = [
+        ...prompt,
+        [[0, 20, 1]],
+        [[20, 50, 1]],
+        [[50, 80, 1]],
+        [
+          [80, 100, 0.5],
+          [120, 140, 1],
+        ],
+      ];
+      expect(extract(rows, 150).at(-1)).toBeCloseTo(2.3, 5); // the padding, when it's included
+      expect(extract(rows, 100).at(-1)).toBeCloseTo(1.6, 5); // the audio alone
+    });
+
+    it("aligns a single frame of audio instead of the whole padded segment", () => {
+      const rows = [
+        ...prompt,
+        [[0, 20, 1]],
+        [[20, 50, 1]],
+        [[50, 80, 1]],
+        [
+          [80, 100, 0.5],
+          [120, 140, 1],
+        ],
+      ];
+      expect(extract(rows, 1)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+      expect(() => extract(rows, 0)).toThrow("`num_frames` must be at least 1");
+    });
+
+    it("doesn't median-filter rows too short for it", () => {
+      // Three frames of audio, one word per frame. A width of 7 reflects 3 frames at each edge, so it needs
+      // at least 4: shorter rows are left as they are, as in Python, rather than filtered into NaN.
+      const rows = [...prompt, [[0, 1, 1]], [[1, 2, 1]], [[2, 3, 1]], [[3, 150, 1]]];
+      const timestamps = extract(rows, 3, 150, 7);
+      expect(timestamps).toEqual(extract(rows, 3, 150, 1));
+      expect(timestamps.slice(3).map((t) => Math.round(t * 100) / 100)).toEqual([0, 0.02, 0.04, 0.04]);
+    });
   });
 };

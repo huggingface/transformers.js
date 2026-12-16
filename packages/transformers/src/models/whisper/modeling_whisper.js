@@ -469,8 +469,10 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                         cTensorData[d] = (cTensorData[d] - meanTensorData[d]) / stdTensorData[d];
                     }
 
-                    // Apply median filter.
-                    cTensorData.set(medianFilter(cTensorData, median_filter_width));
+                    // Apply median filter, unless the row is too short to reflect at its edges (as in Python).
+                    if (cTensorData.length > Math.floor(median_filter_width / 2)) {
+                        cTensorData.set(medianFilter(cTensorData, median_filter_width));
+                    }
                 }
             }
         }
