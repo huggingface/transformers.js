@@ -18,7 +18,7 @@ import { isIntegralNumber, mergeArrays } from './utils/core.js';
 import { getModelJSON } from './utils/hub.js';
 import { ModelFileNotFoundError } from './utils/hub/utils.js';
 import { max } from './utils/maths.js';
-import { Tensor } from './utils/tensor.js';
+import { Tensor } from './utils/tokenizer_tensor.js';
 import { logger } from './utils/logger.js';
 import { get_tokenizer_files } from './utils/model_registry/get_tokenizer_files.js';
 import { parse_response as template_parse_response, ResponseParser } from './utils/chat_parsing/index.js';
