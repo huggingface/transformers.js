@@ -1,5 +1,6 @@
-import { ModelRegistry } from "../../src/transformers.js";
+import { ModelRegistry, PretrainedConfig, env } from "../../src/transformers.js";
 import { getModelFile } from "../../src/utils/hub.js";
+import { AssetLoadingContext } from "../../src/utils/hub/AssetLoadingContext.js";
 
 import { MAX_TEST_EXECUTION_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -107,6 +108,15 @@ describe("Cache", () => {
         async () => {
           const files = await ModelRegistry.get_tokenizer_files(BERT_MODEL_ID);
           expect(files).toEqual(["tokenizer.json", "tokenizer_config.json"]);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
+        "should include a standalone chat template file",
+        async () => {
+          const files = await ModelRegistry.get_tokenizer_files("LiquidAI/LFM3-1.7B");
+          expect(files).toEqual(["tokenizer.json", "tokenizer_config.json", "chat_template.jinja"]);
         },
         MAX_TEST_EXECUTION_TIME,
       );
@@ -379,6 +389,62 @@ describe("Cache", () => {
         },
         MAX_TEST_EXECUTION_TIME,
       );
+    });
+
+    describe("an uncached standalone chat template", () => {
+      // The model and tokenizer files are cached and `tokenizer_config.json` has an inline template,
+      // but the repo's `chat_template.jinja` exists remotely and isn't cached.
+      const MODEL = "test/cached-inline-chat-template";
+      const CACHED = {
+        "config.json": { model_type: "bert", architectures: ["BertModel"] },
+        "onnx/model.onnx": "weights",
+        "tokenizer.json": { model: {} },
+        "tokenizer_config.json": { chat_template: "{{ 'inline' }}" },
+      };
+      const entries = new Map();
+      const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: async () => {} };
+      const options = {
+        config: new PretrainedConfig(CACHED["config.json"]),
+        dtype: "fp32",
+        device: "cpu",
+        env: {
+          allowLocalModels: false,
+          // Only the standalone template exists remotely; every cached file is read from the cache.
+          fetch: async (url) => (String(url).endsWith("chat_template.jinja") ? new Response("{{ 'standalone' }}") : new Response(null, { status: 404 })),
+        },
+      };
+      const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
+      const uncache = (file) => entries.delete(new AssetLoadingContext(options).resolve(MODEL, file, cache).proposedCacheKey);
+
+      beforeEach(() => {
+        Object.assign(env, { useCustomCache: true, customCache: cache });
+        const context = new AssetLoadingContext(options);
+        for (const [file, value] of Object.entries(CACHED)) {
+          entries.set(context.resolve(MODEL, file, cache).proposedCacheKey, typeof value === "string" ? value : JSON.stringify(value));
+        }
+      });
+      afterEach(() => {
+        Object.assign(env, saved);
+        entries.clear();
+      });
+
+      it("stays in the file inventory", async () => {
+        const status = await ModelRegistry.is_cached_files(MODEL, options);
+        expect(status.files).toEqual([...Object.keys(CACHED).map((file) => ({ file, cached: true })), { file: "chat_template.jinja", cached: false }]);
+        expect(status.allCached).toBe(true);
+      });
+
+      it("doesn't make is_cached return false", async () => {
+        expect(await ModelRegistry.is_cached(MODEL, options)).toBe(true);
+        uncache("tokenizer.json");
+        expect(await ModelRegistry.is_cached(MODEL, options)).toBe(false);
+      });
+
+      it("doesn't make is_pipeline_cached return false", async () => {
+        expect(await ModelRegistry.is_pipeline_cached("feature-extraction", MODEL, options)).toBe(true);
+        uncache("tokenizer.json");
+        expect(await ModelRegistry.is_pipeline_cached("feature-extraction", MODEL, options)).toBe(false);
+      });
     });
 
     describe("get_file_metadata", () => {

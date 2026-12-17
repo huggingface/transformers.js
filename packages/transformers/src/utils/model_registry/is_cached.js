@@ -1,6 +1,11 @@
+import { CHAT_TEMPLATE_NAME } from '../constants.js';
 import { AssetLoadingContext } from '../hub/AssetLoadingContext.js';
 import { get_files } from './get_files.js';
 import { get_pipeline_files } from './get_pipeline_files.js';
+
+// Listed files that a load can do without, so they don't count towards `allCached`.
+// Without `chat_template.jinja`, the template in `tokenizer_config.json` is used.
+const OPTIONAL_FILES = new Set([CHAT_TEMPLATE_NAME]);
 
 /**
  * @typedef {Object} FileCacheStatus
@@ -10,7 +15,7 @@ import { get_pipeline_files } from './get_pipeline_files.js';
 
 /**
  * @typedef {Object} CacheCheckResult
- * @property {boolean} allCached - Whether all files are cached
+ * @property {boolean} allCached - Whether all required files are cached
  * @property {FileCacheStatus[]} files - Array of files with their cache status
  */
 
@@ -40,7 +45,7 @@ async function check_files_cache(modelId, files, options = {}) {
         }),
     );
 
-    return { allCached: fileStatuses.every((f) => f.cached), files: fileStatuses };
+    return { allCached: fileStatuses.every((f) => f.cached || OPTIONAL_FILES.has(f.file)), files: fileStatuses };
 }
 
 /**
