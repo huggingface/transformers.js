@@ -28,12 +28,14 @@ function ascii_digits(text) {
 /**
  * Python's `int(text)`: optional sign, digits with optional single underscores, surrounding whitespace.
  * @param {string} text
- * @returns {number}
+ * @returns {number|string} A safe integer, or its exact normalized text outside the safe range.
  */
 export function to_int(text) {
     const value = ascii_digits(text.trim());
     if (!/^[+-]?\d+(?:_\d+)*$/.test(value)) throw new Error(`invalid literal for int(): ${JSON.stringify(text)}`);
-    return Number(value.replaceAll('_', ''));
+    const digits = value.replaceAll('_', '');
+    const number = Number(digits);
+    return Number.isSafeInteger(number) ? number : digits;
 }
 
 const DIGITS = String.raw`\d(?:_?\d)*`;
@@ -139,6 +141,49 @@ function _revive_non_finite(_key, value) {
     return value;
 }
 
+function _quote_unsafe_integers(text) {
+    // Even the smallest unsafe integer has 16 digits. Most responses need no token scan.
+    if (!/\d{16}/.test(text)) return text;
+
+    const tokens = /"|[^"{}[\],: \t\r\n]+/g;
+    let out = '',
+        last = 0,
+        match;
+
+    while ((match = tokens.exec(text)) !== null) {
+        const token = match[0];
+
+        // Skip quoted strings in a loop (including escapes and truncated strings) so long strings
+        // never accumulate regex backtracking state or trigger repeated suffix scans.
+        if (token === '"') {
+            let i = tokens.lastIndex;
+            while (i < text.length) {
+                const ch = text[i++];
+                if (ch === '"') break;
+                if (ch === '\\') ++i;
+            }
+            tokens.lastIndex = i;
+            continue;
+        }
+
+        if (token.length < 16 || !/^-?[1-9]\d*$/.test(token) || Number.isSafeInteger(Number(token))) {
+            continue;
+        }
+
+        // Only rewrite integers followed by a value terminator, so malformed numbers and unquoted
+        // object keys still fail JSON.parse.
+        let end = tokens.lastIndex;
+        while (end < text.length && /[ \t\r\n]/.test(text[end])) ++end;
+
+        if (end === text.length || ',]}'.includes(text[end])) {
+            out += text.slice(last, match.index) + '"' + token + '"';
+            last = tokens.lastIndex;
+        }
+    }
+
+    return last === 0 ? text : out + text.slice(last);
+}
+
 /**
  * JSON parser with optional dialect knobs for LLM-emitted quirks. Like Python's `json.loads`, it accepts
  * `NaN`, `Infinity` and `-Infinity`.
@@ -176,6 +221,7 @@ function _json(text, args) {
         working = working.replace(`${LAX_OPEN}${i}${LAX_CLOSE}`, () => JSON.stringify(captured[i]));
     }
 
+    working = _quote_unsafe_integers(working);
     try {
         return JSON.parse(working);
     } catch (error) {

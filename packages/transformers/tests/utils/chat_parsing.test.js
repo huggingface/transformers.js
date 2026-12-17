@@ -1122,6 +1122,17 @@ describe("Response templates", () => {
       return first_tool_args(parse_response(model_out, XML_STRING_ARGS_TEMPLATE, { prefix: "", tools: set_alarm_tools({ label: schema }) })).label;
     };
 
+    it.each([
+      ["integer", "12345678901234567891"],
+      ["number", Number("12345678901234567891")],
+      [["integer", "number"], Number("12345678901234567891")],
+    ])("applies the %j schema to bare and quoted JSON IDs", (type, expected) => {
+      const template = { start_anchor: "<a>", fields: { tool_calls: { open: "<tool>", close: "</tool>", repeats: true, content: "json" } } };
+      const tools = set_alarm_tools({ bare: { type }, quoted: { type } });
+      const response = '<tool>{"type":"function","function":{"name":"set_alarm","arguments":{"bare":12345678901234567891,"quoted":"12345678901234567891"}}}</tool>';
+      expect(first_tool_args(parse_response(response, template, { prefix: "", tools }))).toEqual({ bare: expected, quoted: expected });
+    });
+
     it("casts declared types", () => {
       const tools = set_alarm_tools({
         count: { type: "integer" },
@@ -1511,9 +1522,52 @@ describe("Response templates", () => {
 describe("Content parsers", () => {
   const json = (text, args = {}) => CONTENT_PARSERS.json(text, args);
 
+  it.each(["9007199254740991", "-9007199254740991", "9007199254740992", "-9007199254740992", "12345678901234567891", "9".repeat(310)])("preserves the integer %s in json and int regions", (text) => {
+    const expected = Number.isSafeInteger(Number(text)) ? Number(text) : text;
+    for (const content of ["int", "json"]) {
+      const template = { start_anchor: "<a>", fields: { data: { open: "<v>", close: "</v>", content } } };
+      expect(parse_response(`<v>${text}</v>`, template, { prefix: "" }).data).toBe(expected);
+    }
+  });
+
+  it("normalizes signed Unicode digits and separators before returning an unsafe int", () => {
+    expect(parse_content(" -９_007199254740993 ", "int", {})).toBe("-9007199254740993");
+  });
+
+  it("preserves nested IDs alongside floats, escaped strings and non-finite values", () => {
+    const id = "12345678901234567891";
+    const text = `quoted: "${id}", slash: \\`;
+    expect(json(`{"ids":[${id},-${id}],"text":${JSON.stringify(text)},"numbers":[${id}.0,1e20,NaN]}`)).toEqual({ ids: [id, `-${id}`], text, numbers: [Number(id), 1e20, NaN] });
+  });
+
+  it.each(["{12345678901234567891:0}", "[012345678901234567891]", "[12345678901234567891e]"])("keeps invalid JSON invalid: %s", (text) => {
+    expect(() => json(text)).toThrow();
+    expect(json(text, { allow_non_json: true })).toBe(text);
+  });
+
   it.each(["{NaN:1}", "{Infinity:1}", "{-Infinity:1}", "[NaNx]", "[Infinity0]", "[1NaN]", '{"x":NaNfoo}', '{"x":1,NaN:2}'])("rejects malformed bare tokens: %s", (text) => {
     expect(() => json(text)).toThrow();
     expect(json(text, { allow_non_json: true })).toBe(text);
+  });
+
+  it("rejects a truncated escaped string and preserves the original text in fallback mode", () => {
+    const text = '[12345678901234567891,"' + '\\"'.repeat(8192) + "\\";
+    expect(() => json(text)).toThrow("could not parse");
+    expect(json(text, { allow_non_json: true })).toBe(text);
+  });
+
+  it("handles multi-megabyte quoted strings containing long digit runs without stack overflow", () => {
+    const value = "9007199254740993" + "a".repeat(8 * 1024 * 1024);
+    const text = JSON.stringify(value);
+    expect(json(text)).toBe(value);
+    expect(json(text, { allow_non_json: true })).toBe(value);
+  });
+
+  it("handles multi-megabyte bare digit tokens without stack overflow", () => {
+    const digits = "9".repeat(8 * 1024 * 1024);
+    expect(json(digits)).toBe(digits);
+    expect(json(`${digits}.0`)).toBe(Infinity);
+    expect(() => json(`-${digits}a`)).toThrow("could not parse");
   });
 
   it("preserves every original string while reviving non-finite values", () => {
