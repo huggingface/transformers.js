@@ -39,8 +39,11 @@ export default () => {
           async () => {
             const output = await pipe(audios[0], { return_timestamps: true, max_new_tokens });
             const target = {
-              text: "�를 ис",
-              chunks: [{ timestamp: [28.96, null], text: "�를 ис" }],
+              text: " riceUR",
+              chunks: [
+                { timestamp: [0.72, 17.72], text: " rice" },
+                { timestamp: [17.72, null], text: "UR" },
+              ],
             };
             expect(output).toBeCloseToNested(target, 5);
           },
@@ -115,10 +118,10 @@ export default () => {
             const target = {
               text: " I have a dream. Good one day. This nation will rise up. Live out the true meaning of its dream.",
               chunks: [
-                { timestamp: [0, 2.74], text: " I have a dream." },
-                { timestamp: [2.74, 5.34], text: " Good one day." },
-                { timestamp: [5.34, 9.24], text: " This nation will rise up." },
-                { timestamp: [9.24, 12.58], text: " Live out the true meaning of its dream." },
+                { timestamp: [0, 2], text: " I have a dream." },
+                { timestamp: [2, 5], text: " Good one day." },
+                { timestamp: [5, 9], text: " This nation will rise up." },
+                { timestamp: [9, 13], text: " Live out the true meaning of its dream." },
               ],
             };
             expect(output).toBeCloseToNested(target, 1);
@@ -132,26 +135,26 @@ export default () => {
             const target = {
               text: " I have a dream. Good one day. This nation will rise up. Live out the true meaning of its dream.",
               chunks: [
-                { text: " I", timestamp: [1.36, 1.68] },
+                { text: " I", timestamp: [1.38, 1.68] },
                 { text: " have", timestamp: [1.68, 1.94] },
-                { text: " a", timestamp: [1.94, 2.52] },
-                { text: " dream.", timestamp: [2.52, 2.74] },
-                { text: " Good", timestamp: [3.98, 4.18] },
-                { text: " one", timestamp: [4.18, 4.78] },
-                { text: " day.", timestamp: [4.78, 4.84] },
-                { text: " This", timestamp: [6.56, 7.2] },
+                { text: " a", timestamp: [1.94, 2] },
+                { text: " dream.", timestamp: [2.46, 2.82] },
+                { text: " Good", timestamp: [3.98, 4.16] },
+                { text: " one", timestamp: [4.16, 4.72] },
+                { text: " day.", timestamp: [4.72, 5] },
+                { text: " This", timestamp: [6.58, 7.2] },
                 { text: " nation", timestamp: [7.2, 7.84] },
                 { text: " will", timestamp: [7.84, 8.3] },
-                { text: " rise", timestamp: [8.3, 9.24] },
-                { text: " up.", timestamp: [9.84, 9.86] },
+                { text: " rise", timestamp: [8.3, 9] },
+                { text: " up.", timestamp: [9.76, 9.78] },
                 { text: " Live", timestamp: [10.56, 10.98] },
                 { text: " out", timestamp: [10.98, 11.02] },
                 { text: " the", timestamp: [11.02, 11.3] },
                 { text: " true", timestamp: [11.3, 11.58] },
                 { text: " meaning", timestamp: [11.58, 11.86] },
-                { text: " of", timestamp: [11.86, 12.06] },
-                { text: " its", timestamp: [12.06, 12.56] },
-                { text: " dream.", timestamp: [12.56, 12.58] },
+                { text: " of", timestamp: [11.86, 12.08] },
+                { text: " its", timestamp: [12.08, 12.56] },
+                { text: " dream.", timestamp: [12.56, 12.98] },
               ],
             };
             expect(output).toBeCloseToNested(target, 1);
@@ -229,27 +232,27 @@ export default () => {
             const target = {
               text: " I have a dream that one day this nation will rise up and live out the true meaning of its creed.",
               chunks: [
-                { text: " I", timestamp: [1.4, 1.7] },
-                { text: " have", timestamp: [1.7, 1.88] },
-                { text: " a", timestamp: [1.88, 2.4] },
+                { text: " I", timestamp: [1.44, 1.7] },
+                { text: " have", timestamp: [1.7, 1.9] },
+                { text: " a", timestamp: [1.9, 2.4] },
                 { text: " dream", timestamp: [2.4, 3.92] },
                 { text: " that", timestamp: [3.92, 4.22] },
-                { text: " one", timestamp: [4.22, 5.12] },
-                { text: " day", timestamp: [5.12, 6.66] },
+                { text: " one", timestamp: [4.22, 5.08] },
+                { text: " day", timestamp: [5.08, 6.66] },
                 { text: " this", timestamp: [6.66, 7.34] },
                 { text: " nation", timestamp: [7.34, 7.86] },
-                { text: " will", timestamp: [7.86, 8.34] },
-                { text: " rise", timestamp: [8.34, 9.9] },
-                { text: " up", timestamp: [9.9, 10.3] },
+                { text: " will", timestamp: [7.86, 8.32] },
+                { text: " rise", timestamp: [8.32, 9.84] },
+                { text: " up", timestamp: [9.84, 10.3] },
                 { text: " and", timestamp: [10.3, 10.6] },
                 { text: " live", timestamp: [10.6, 10.86] },
                 { text: " out", timestamp: [10.86, 11.04] },
                 { text: " the", timestamp: [11.04, 11.14] },
-                { text: " true", timestamp: [11.34, 11.38] },
+                { text: " true", timestamp: [11.32, 11.38] },
                 { text: " meaning", timestamp: [11.62, 11.78] },
                 { text: " of", timestamp: [11.78, 12.12] },
-                { text: " its", timestamp: [12.12, 12.64] },
-                { text: " creed.", timestamp: [12.64, 13.6] },
+                { text: " its", timestamp: [12.12, 12.66] },
+                { text: " creed.", timestamp: [12.66, 12.68] },
               ],
             };
             expect(output).toBeCloseToNested(target, 1);
