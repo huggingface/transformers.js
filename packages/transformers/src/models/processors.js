@@ -27,6 +27,7 @@ export * from './qwen2_5_vl/processing_qwen2_5_vl.js';
 export * from './qwen3_vl/processing_qwen3_vl.js';
 export * from './sam/processing_sam.js';
 export * from './sam2/processing_sam2.js';
+export { Sam3Processor } from './sam3/processing_sam3.js';
 export * from './smolvlm/processing_smolvlm.js';
 export * from './speecht5/processing_speecht5.js';
 export * from './ultravox/processing_ultravox.js';

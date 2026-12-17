@@ -162,6 +162,7 @@ export * from './rt_detr/modeling_rt_detr.js';
 export * from './rt_detr_v2/modeling_rt_detr_v2.js';
 export * from './sam/modeling_sam.js';
 export * from './sam2/modeling_sam2.js';
+export { Sam3Model, Sam3PreTrainedModel } from './sam3/modeling_sam3.js';
 export * from './sapiens/modeling_sapiens.js';
 export * from './segformer/modeling_segformer.js';
 export * from './siglip/modeling_siglip.js';
