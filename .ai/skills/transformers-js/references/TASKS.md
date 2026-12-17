@@ -731,6 +731,25 @@ const output = await summarizer(text, {
 
 Translates text from one language to another.
 
+**Example:** Greedy translation with `onnx-community/versorMT-EU10-ONNX`.
+
+Use two different language codes from `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, `ro`.
+Each passage is translated independently. `truncation` controls source truncation;
+`max_new_tokens` overrides `max_length` (which includes BOS), up to 512 tokens total.
+`no_repeat_ngram_size` defaults to 3; use 0 to allow repetitions. Only greedy decoding is supported.
+Tested with `fp32`, `q4` and `q4f16` on Node CPU and in Chrome using WASM and WebGPU.
+
+```javascript
+import { pipeline } from '@huggingface/transformers';
+const translate = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX', { dtype: 'q4f16' });
+try {
+  await translate('Where is the train station?', { src_lang: 'en', tgt_lang: 'pl' });
+  // [{ translation_text: 'Gdzie jest stacja kolejowa?' }]
+} finally {
+  await translate.dispose();
+}
+```
+
 **Example:** Multilingual translation with `Xenova/nllb-200-distilled-600M`.
 
 See the [FLORES-200 language list](https://github.com/facebookresearch/flores/blob/main/flores200/README.md#languages-in-flores-200)

@@ -1,0 +1,47 @@
+{
+  "decoder": null,
+  "post_processor": null,
+  "normalizer": null,
+  "model": {
+    "type": "WordLevel",
+    "vocab": {
+      "<unk>": 0,
+      "<s>": 1,
+      "</s>": 2,
+      "word": 3
+    },
+    "unk_token": "<unk>"
+  },
+  "pre_tokenizer": {
+    "type": "Whitespace"
+  },
+  "added_tokens": [
+    {
+      "id": 0,
+      "content": "<unk>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 1,
+      "content": "<s>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    },
+    {
+      "id": 2,
+      "content": "</s>",
+      "special": true,
+      "normalized": false,
+      "lstrip": false,
+      "rstrip": false,
+      "single_word": false
+    }
+  ]
+}

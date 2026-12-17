@@ -248,6 +248,7 @@ const MODEL_FOR_TOKEN_CLASSIFICATION_MAPPING_NAMES = new Map([
 ]);
 
 export const MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES = new Map([
+    ['versormt', 'VersorMTForConditionalGeneration'],
     ['t5', 'T5ForConditionalGeneration'],
     ['longt5', 'LongT5ForConditionalGeneration'],
     ['mt5', 'MT5ForConditionalGeneration'],
@@ -610,6 +611,7 @@ for (const [mappings, type] of MODEL_CLASS_TYPE_MAPPING) {
 }
 
 const CUSTOM_MAPPING = [
+    ['VersorMTForConditionalGeneration', ALL_MODEL_FILES.VersorMTForConditionalGeneration, MODEL_TYPES.VersorMT],
     // OVERRIDE:
     // TODO: Refactor to allow class to specify model
     ['MusicgenForConditionalGeneration', ALL_MODEL_FILES.MusicgenForConditionalGeneration, MODEL_TYPES.Musicgen],

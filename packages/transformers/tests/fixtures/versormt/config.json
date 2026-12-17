@@ -1,0 +1,39 @@
+{
+  "model_type": "versormt",
+  "architectures": [
+    "VersorMTForConditionalGeneration"
+  ],
+  "languages": [
+    "de",
+    "el",
+    "en",
+    "es",
+    "fr",
+    "it",
+    "nl",
+    "pl",
+    "pt",
+    "ro"
+  ],
+  "max_length": 512,
+  "special_tokens": {
+    "unk": 0,
+    "bos": 1,
+    "eos": 2
+  },
+  "decoding": {
+    "beam": 4,
+    "no_repeat_ngram": 3,
+    "length_penalty_alpha": 0.6
+  },
+  "transformers.js_config": {
+    "dtype": "q4f16",
+    "kv_cache_dtype": {
+      "q4f16": "float16"
+    }
+  },
+  "decoder_layers": 1,
+  "heads": 1,
+  "d_model": 1,
+  "vocab_size": 4
+}

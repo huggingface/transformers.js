@@ -17,9 +17,14 @@ export const MODEL_TYPES = {
     Chatterbox: 15,
     VoxtralRealtime: 16,
     MultimodalEncoder: 17,
+    VersorMT: 18,
 };
 
 export const MODEL_SESSION_CONFIG = {
+    [MODEL_TYPES.VersorMT]: {
+        sessions: () => ({ encoder: 'encoder', decoder: 'decoder' }),
+        cache_sessions: { encoder: ['memory'], decoder: ['present'] },
+    },
     [MODEL_TYPES.DecoderOnly]: {
         sessions: (config, options) => ({ model: options.model_file_name ?? 'model' }),
         cache_sessions: { model: true },
@@ -168,7 +173,7 @@ export function getTextOnlySessions(modelType) {
  * @param {number} modelType The model type enum value.
  * @param {Object} config The model config.
  * @param {Object} [options] Loading options.
- * @returns {{ sessions: Record<string, string>, cache_sessions?: Record<string, true>, optional_configs?: Record<string, string> }}
+ * @returns {{ sessions: Record<string, string>, cache_sessions?: Record<string, true|string[]>, optional_configs?: Record<string, string> }}
  */
 export function getSessionsConfig(modelType, config, options = {}) {
     const typeConfig = MODEL_SESSION_CONFIG[modelType] ?? MODEL_SESSION_CONFIG.default;
