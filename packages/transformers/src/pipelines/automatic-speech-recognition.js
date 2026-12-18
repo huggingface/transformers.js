@@ -7,6 +7,7 @@ import { Pipeline, prepareAudios } from './_base.js';
 import { Tensor } from '../utils/tensor.js';
 import { max, round } from '../utils/maths.js';
 import { logger } from '../utils/logger.js';
+import { whisper_language_to_code } from '../models/whisper/common_whisper.js';
 
 /**
  * @typedef {import('./_base.js').TextAudioPipelineConstructorArgs} TextAudioPipelineConstructorArgs
@@ -158,6 +159,8 @@ export class AutomaticSpeechRecognitionPipeline
                 return this._call_moonshine(audio, kwargs);
             case 'cohere_asr':
                 return this._call_cohere_asr(audio, kwargs);
+            case 'sensevoice':
+                return this._call_sensevoice(audio, kwargs);
             default:
                 throw new Error(
                     `AutomaticSpeechRecognitionPipeline does not support model type '${this.model.config.model_type}'.`,
@@ -193,6 +196,60 @@ export class AutomaticSpeechRecognitionPipeline
             }
             const predicted_sentences = this.tokenizer.decode(predicted_ids, { skip_special_tokens: true }).trim();
             toReturn.push({ text: predicted_sentences });
+        }
+        return single ? toReturn[0] : toReturn;
+    }
+
+    async _call_sensevoice(audio, kwargs) {
+        if (kwargs.task && kwargs.task !== 'transcribe') {
+            logger.warn('`task` parameter is not supported for `sensevoice` models, defaulting to "transcribe".');
+        }
+
+        const config = /** @type {any} */ (this.model.config);
+        let language;
+        if (kwargs.language) {
+            const name = kwargs.language.toLowerCase();
+            let code = name;
+            if (!(name in config.lid_dict)) {
+                try {
+                    // Map a language name to its code (e.g., "chinese" -> "zh", "cantonese" -> "yue").
+                    code = whisper_language_to_code(name);
+                } catch {}
+            }
+            const id = config.lid_dict[code];
+            if (id === undefined) {
+                throw new Error(
+                    `Unsupported language "${kwargs.language}". Supported languages: ${Object.keys(config.lid_dict).join(', ')}.`,
+                );
+            }
+            language = new Tensor('int64', BigInt64Array.of(BigInt(id)), [1]);
+        }
+
+        const single = !Array.isArray(audio);
+        const batchedAudio = single ? [audio] : audio;
+
+        const sampling_rate = this.processor.feature_extractor.config.sampling_rate;
+        const preparedAudios = await prepareAudios(this, batchedAudio, sampling_rate);
+
+        const blank_id = config.blank_id ?? 0;
+        const toReturn = [];
+        for (const aud of preparedAudios) {
+            const inputs = await this.processor(aud);
+            const output = await this.model({ ...inputs, language });
+            const logits = output.logits[0];
+
+            // CTC greedy decoding: collapse repeated ids, then drop blanks.
+            const predicted_ids = [];
+            let previous = -1;
+            for (const item of logits) {
+                const id = max(item.data)[1];
+                if (id !== previous && id !== blank_id) {
+                    predicted_ids.push(id);
+                }
+                previous = id;
+            }
+            const text = this.tokenizer.decode(predicted_ids, { skip_special_tokens: true }).trim();
+            toReturn.push({ text });
         }
         return single ? toReturn[0] : toReturn;
     }
