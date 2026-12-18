@@ -1,5 +1,6 @@
 export * from './chatterbox/processing_chatterbox.js';
 export * from './cohere_asr/processing_cohere_asr.js';
+export * from './cohere_asr_v2/processing_cohere_asr_v2.js';
 export * from './embedding_gemma2/processing_embedding_gemma2.js';
 export * from './embedding_gemma2/video_processing_embedding_gemma2.js';
 export * from './florence2/processing_florence2.js';

@@ -1,5 +1,10 @@
-import { pipeline, AutomaticSpeechRecognitionPipeline } from "../../src/transformers.js";
+import { pipeline, AutomaticSpeechRecognitionPipeline, CohereAsrV2Processor, PreTrainedTokenizer, Tensor } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
+import { getModelFile } from "../../src/utils/hub.js";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { jest } from "@jest/globals";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -7,6 +12,319 @@ const PIPELINE_ID = "automatic-speech-recognition";
 
 export default () => {
   describe("Automatic Speech Recognition", () => {
+    describe("Cohere Transcribe 2", () => {
+      // The fixture emits `word` until the incoming self-cache has seven positions, then EOS.
+      const model = "nico-martin/tiny-cohere-ast-v2-test";
+      let pipe;
+      beforeAll(async () => {
+        pipe = await pipeline(PIPELINE_ID, model, DEFAULT_MODEL_OPTIONS);
+      }, MAX_MODEL_LOAD_TIME);
+      afterAll(() => pipe?.dispose());
+
+      it(
+        "transcribes offline without alignment assets and retries word timing once they are restored",
+        async () => {
+          const root = await mkdtemp(join(tmpdir(), "cohere-offline-"));
+          const source = join(root, "source");
+          const directory = join(root, "offline");
+          const alignment = join(source, "alignment_tokenizer");
+          const audio = new Float32Array(4000);
+          let offline;
+          try {
+            const files = ["config.json", "generation_config.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx"];
+            for (const file of files) {
+              const destination = join(source, file);
+              await mkdir(dirname(destination), { recursive: true });
+              await writeFile(destination, await getModelFile(model, file));
+            }
+            await cp(source, directory, { recursive: true, filter: (path) => path !== alignment });
+            offline = await pipeline(PIPELINE_ID, directory, { dtype: "fp32", local_files_only: true });
+            expect(offline.processor.alignment_tokenizer).toBeUndefined();
+            expect(await offline(audio)).toEqual({ text: "word word" });
+            await expect(offline(audio, { return_timestamps: "word" })).rejects.toThrow(/alignment_tokenizer/);
+            expect(offline.processor.alignment_tokenizer).toBeUndefined();
+            await cp(alignment, join(directory, "alignment_tokenizer"), { recursive: true });
+            const result = await offline(audio, { return_timestamps: "word" });
+            expect(result.chunks.map((word) => word.text)).toEqual(["word", "word"]);
+            expect(offline.processor.alignment_tokenizer).toBeInstanceOf(PreTrainedTokenizer);
+            expect(offline.processor.alignment_tokenizer).toBe(offline.processor.components.alignment_tokenizer);
+          } finally {
+            await offline?.dispose();
+            await rm(root, { recursive: true, force: true });
+          }
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it("shares one lazy alignment_tokenizer load across concurrent calls and reuses a supplied component", async () => {
+        const cache_dir = await mkdtemp(join(tmpdir(), "cohere-lazy-cache-"));
+        const assets = new Map(await Promise.all(["preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"].map(async (file) => [file, await getModelFile(model, file)])));
+        const requested = [];
+        const customEnv = {
+          allowLocalModels: false,
+          allowRemoteModels: true,
+          fetch: async (url) => {
+            const match = /\/resolve\/main\/(.+)$/.exec(String(url));
+            const file = match?.[1];
+            requested.push(file);
+            const body = assets.get(file);
+            return body ? new Response(body, { status: 200, headers: { "Content-Type": "application/json" } }) : new Response(null, { status: 404 });
+          },
+        };
+        try {
+          const processor = await CohereAsrV2Processor.from_pretrained("test/cohere-v2", { cache_dir, env: customEnv });
+          expect(processor.alignment_tokenizer).toBeUndefined();
+          expect(requested.filter((file) => file?.startsWith("alignment_tokenizer/"))).toEqual([]);
+
+          // 1 CTC frame (6 spectrogram frames) with 2 distinct labels exercises the single-chunk split=2 path.
+          const singleFrameRow = {
+            word_timestamp_logits: new Tensor("float32", Float32Array.of(-10, 5, -10, 5), [1, 1, 4]),
+            word_boundary_logits: new Tensor("float32", new Float32Array(6 * 2), [1, 6, 2]),
+          };
+          requested.length = 0;
+          const [spaced, noSpace] = await Promise.all([processor.align_word_timestamps("word Straße", [singleFrameRow], "de", false), processor.align_word_timestamps("word", [singleFrameRow], "ja", false)]);
+          expect(requested.sort()).toEqual(["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"]);
+          expect(processor.alignment_tokenizer).toBeInstanceOf(PreTrainedTokenizer);
+          expect(spaced.chunks).toBeCloseToNested([
+            { text: "word", timestamp: [0, 0.04] },
+            { text: "Straße", timestamp: [0.04, 0.06] },
+          ]);
+          expect(noSpace.chunks).toBeCloseToNested([{ text: "word", timestamp: [0, 0.06] }]);
+
+          requested.length = 0;
+          const firstTokenizer = processor.alignment_tokenizer;
+          await processor.align_word_timestamps("word", [singleFrameRow], "en", false);
+          expect(processor.alignment_tokenizer).toBe(firstTokenizer);
+          expect(requested).toEqual([]);
+
+          const injected = new CohereAsrV2Processor(processor.config, {
+            feature_extractor: processor.feature_extractor,
+            tokenizer: processor.tokenizer,
+            alignment_tokenizer: firstTokenizer,
+          });
+          expect(injected.alignment_tokenizer).toBe(firstTokenizer);
+          expect(await injected.align_word_timestamps("word", [singleFrameRow], "en", false)).toEqual(noSpace);
+          expect(requested).toEqual([]);
+
+          const missing = new CohereAsrV2Processor(processor.config, {
+            feature_extractor: processor.feature_extractor,
+            tokenizer: processor.tokenizer,
+          });
+          await expect(missing.align_word_timestamps("word", [singleFrameRow], "en", false)).rejects.toThrow(/alignment_tokenizer/);
+        } finally {
+          await rm(cache_dir, { recursive: true, force: true });
+        }
+      });
+
+      it("resolves the prompt slots without tokenizing the template", () => {
+        const processor = pipe.processor;
+        expect(processor.get_decoder_prompt_ids("en")).toEqual([13764, 7, 4, 5, 221, 62]);
+        expect(processor.get_decoder_prompt_ids()).toEqual([13764, 7, 4, 5, 221, 21]);
+        expect(processor.get_decoder_prompt_ids("de", "clean")).toEqual([13764, 7, 4, 5, 222, 76]);
+        expect(() => processor.get_decoder_prompt_ids("invalid")).toThrow(/language/);
+        expect(() => processor.get_decoder_prompt_ids(null, "invalid")).toThrow(/transcript_mode/);
+        expect(processor.constructor.join_chunks(["漢字", "かな"], null)).toBe("漢字かな");
+        expect(processor.constructor.join_chunks(["one", "two"], null)).toBe("one two");
+      });
+
+      it.each([2560, 2721])("trims padding and projects the cross-cache once (%i samples)", async (samples) => {
+        const inputs = await pipe.processor(new Float32Array(samples));
+        const frames = Math.floor(samples / 160);
+        const states = Math.ceil(frames / 8);
+        expect(inputs.input_features.type).toBe("float32");
+        expect(inputs.input_features.dims).toEqual([1, frames, 128]);
+        const encoded = await pipe.model.encode(inputs);
+        expect(encoded.last_hidden_state.dims).toEqual([1, states, 4]);
+        expect(encoded.word_boundary_logits.dims).toEqual([1, frames, 2]);
+        const direct = await pipe.model(inputs);
+        expect(direct["present.0.decoder.key"].dims[2]).toBe(6);
+        expect(direct["present.0.encoder.key"].dims[2]).toBe(states);
+        const forward = jest.spyOn(pipe.model, "forward");
+        try {
+          const output = await pipe.model.generate({ ...inputs, encoder_outputs: encoded.last_hidden_state });
+          expect(output.tolist()[0].slice(6)).toEqual([1n, 1n, 3n]);
+          const steps = await Promise.all(forward.mock.results.map(({ value }) => value));
+          expect(steps.map((step) => step["present.0.decoder.key"].dims[2])).toEqual([6, 7, 8]);
+          expect(steps.map((step) => step["present.0.encoder.key"].dims[2])).toEqual([states, states, states]);
+        } finally {
+          forward.mockRestore();
+        }
+      });
+
+      it("releases unused GPU encoder outputs on intermediate and final steps without releasing the returned cache", async () => {
+        const inputs = await pipe.processor(new Float32Array(2560));
+        const encoded = await pipe.model.encode(inputs);
+        const run = pipe.model.forward.bind(pipe.model);
+        const keys = [];
+        let retainedValue;
+        const forward = jest.spyOn(pipe.model, "forward").mockImplementation(async (...args) => {
+          const outputs = await run(...args);
+          const key = outputs["present.0.encoder.key"];
+          // Keep the fixture runnable on CPU while exercising GPU ownership in generation.
+          jest.spyOn(key, "location", "get").mockReturnValue("gpu-buffer");
+          keys.push(jest.spyOn(key.ort_tensor, "dispose"));
+          retainedValue ??= outputs["present.0.encoder.value"];
+          const alias = new Tensor(retainedValue.ort_tensor);
+          jest.spyOn(alias, "location", "get").mockReturnValue("gpu-buffer");
+          outputs["present.0.encoder.value"] = alias;
+          return outputs;
+        });
+        try {
+          const { past_key_values } = await pipe.model.generate({ ...inputs, encoder_outputs: encoded.last_hidden_state, return_dict_in_generate: true });
+          expect(keys.map((dispose) => dispose.mock.calls.length)).toEqual([0, 1, 1]);
+          expect(past_key_values["past_key_values.0.encoder.value"].data).toBe(retainedValue.data);
+          await past_key_values.dispose();
+          expect(keys.map((dispose) => dispose.mock.calls.length)).toEqual([1, 1, 1]);
+        } finally {
+          forward.mockRestore();
+        }
+      });
+
+      it("runs one encoder per nonempty chunk and keeps concurrent requests independent", async () => {
+        const encode = jest.spyOn(pipe.model.sessions.model, "run");
+        const config = pipe.processor.feature_extractor.config;
+        const { max_audio_clip_s, overlap_chunk_second } = config;
+        config.max_audio_clip_s = 4001 / 16000;
+        config.overlap_chunk_second = 2 / 16000;
+        try {
+          const audio = new Float32Array(8000);
+          expect(pipe.processor.feature_extractor.split_audio(audio).map((c) => c.length)).toEqual([4000, 4000]);
+          const options = { return_timestamps: "word" };
+          const [timed, batch] = await Promise.all([pipe(audio, options), pipe([audio, new Float32Array(4160)], options)]);
+          expect(encode).toHaveBeenCalledTimes(6);
+          expect(batch[0]).toEqual(timed);
+          expect(timed.text).toBe("word word word word");
+          expect(timed.chunks.map((c) => c.timestamp)).toBeCloseToNested([
+            [0, 0.08],
+            [0.16, 0.25],
+            [0.25, 0.33],
+            [0.41, 0.5],
+          ]);
+          expect(batch[1].chunks).toEqual(timed.chunks.slice(0, 2));
+          expect(batch[1].unaligned_words).toEqual([
+            { text: "word", index: 2 },
+            { text: "word", index: 3 },
+          ]);
+          await expect(pipe(new Float32Array(4000), { return_timestamps: true })).rejects.toThrow(/'word'/);
+        } finally {
+          Object.assign(config, { max_audio_clip_s, overlap_chunk_second });
+          encode.mockRestore();
+        }
+      });
+
+      it("aligns supplied text without decoding, and reports words that cannot fit", async () => {
+        const forward = jest.spyOn(pipe.model, "forward");
+        try {
+          const align = (samples, text) => pipe.processor.align(pipe.model, new Float32Array(samples), text);
+          const result = await align(16000, "Straße word");
+          expect(result.chunks.map((c) => c.text)).toEqual(["Straße", "word"]);
+          expect((await align(160, "word word")).unaligned_words).toEqual([
+            { text: "word", index: 0 },
+            { text: "word", index: 1 },
+          ]);
+          expect(forward).not.toHaveBeenCalled();
+        } finally {
+          forward.mockRestore();
+        }
+      });
+
+      it("rejects unsupported ASR controls before encoding, including nested generation options", async () => {
+        const encode = jest.spyOn(pipe.model.sessions.model, "run");
+        try {
+          for (const options of [{ chunk_length_s: 5 }, { stride_length_s: 1 }, { force_full_sequences: true }, { task: "translate" }, { num_frames: 10 }, { num_return_sequences: 2 }, { return_dict_in_generate: true }, { return_timestamps: "word", generation_config: { return_dict_in_generate: true } }]) {
+            await expect(pipe(new Float32Array(1600), options)).rejects.toThrow(/Cohere Transcribe 2/);
+          }
+          expect(encode).not.toHaveBeenCalled();
+          for (const return_timestamps of [false, "word"]) {
+            for (const generation of [{ guidance_scale: 2 }, { generation_config: { guidance_scale: 2 } }]) {
+              await expect(pipe(new Float32Array(4000), { return_timestamps, ...generation })).rejects.toThrow(/guidance_scale/);
+            }
+          }
+          for (const options of [{ num_beams: 2 }, { generation_config: { num_beams: 2 } }]) {
+            await expect(pipe(new Float32Array(4000), { return_timestamps: "word", ...options })).rejects.toThrow(/num_beams: 1/);
+          }
+          expect(encode).not.toHaveBeenCalled();
+          const timed = await pipe(new Float32Array(4000), { return_timestamps: "word", generation_config: { num_beams: 2, guidance_scale: 2 }, num_beams: 1, guidance_scale: 1 });
+          expect(timed.chunks.map((chunk) => chunk.text)).toEqual(["word", "word"]);
+        } finally {
+          encode.mockRestore();
+        }
+      });
+
+      it("reports the unreachable suffix of a long reference and frees each chunk before encoding the next", async () => {
+        const split = jest.spyOn(pipe.processor.feature_extractor, "split_audio").mockReturnValue([new Float32Array(1280), new Float32Array(1280)]);
+        let releases = [];
+        const encode = jest.spyOn(pipe.model, "encode").mockImplementation(async () => {
+          for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+          const outputs = {
+            last_hidden_state: new Tensor("float32", new Float32Array(4), [1, 1, 4]),
+            word_timestamp_logits: new Tensor("float32", Float32Array.of(-10, 0, -10, -10), [1, 1, 4]),
+            word_boundary_logits: new Tensor("float32", new Float32Array(16), [1, 8, 2]),
+          };
+          releases = Object.values(outputs).map((t) => jest.spyOn(t, "dispose"));
+          return outputs;
+        });
+        try {
+          const result = await pipe.processor.align(pipe.model, new Float32Array(2560), "word ".repeat(10000));
+          expect(result.chunks.map((w) => w.text)).toEqual(["word"]);
+          expect(result.unaligned_words).toHaveLength(9999);
+          expect(result.unaligned_words.at(-1)).toEqual({ text: "word", index: 9999 });
+          expect(result.alignment_error).toMatch(/9999/);
+          expect(encode).toHaveBeenCalledTimes(2);
+          for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+        } finally {
+          encode.mockRestore();
+          split.mockRestore();
+        }
+      });
+
+      it.each([8, 32])("bounds traceback across %i dense chunks without a blank cut", async (count) => {
+        const words = Array.from({ length: count * 16 }, (_, i) => (i % 2 ? "Straße" : "word"));
+        const logits = Float32Array.from({ length: 16 * 4 }, (_, i) => (i % 4 === (Math.floor(i / 4) % 2 ? 3 : 1) ? 0 : -20));
+        const rows = Array.from({ length: count }, () => ({
+          word_timestamp_logits: new Tensor("float32", logits, [1, 16, 4]),
+          word_boundary_logits: new Tensor("float32", new Float32Array(128 * 2), [1, 128, 2]),
+        }));
+        const TypedArray = globalThis.Uint8Array;
+        let largest = 0;
+        globalThis.Uint8Array = new Proxy(TypedArray, {
+          construct(target, args) {
+            largest = Math.max(largest, args[0]);
+            return Reflect.construct(target, args);
+          },
+        });
+        try {
+          const result = await pipe.processor.align_word_timestamps(words.join(" "), rows, "de", false);
+          expect(result.chunks).toEqual(words.map((text, i) => ({ text, timestamp: [i * 0.08, (i + 1) * 0.08] })));
+          expect(largest).toBeLessThanOrEqual(8192);
+        } finally {
+          globalThis.Uint8Array = TypedArray;
+        }
+      });
+
+      it("keeps coarse timestamps when refined boundaries cannot fit", async () => {
+        const result = await pipe.processor.align(pipe.model, new Float32Array(160), "word");
+        expect(result.chunks).toEqual([{ text: "word", timestamp: [0, 0.01] }]);
+        expect(result.alignment_error).toMatch(/CTC/);
+        expect(result.unaligned_words).toBeUndefined();
+      });
+
+      it("aligns folded labels across a chunk boundary and drops punctuation-only blanks", async () => {
+        // High log probabilities spell [blank, strasse] [strasse, blank, word]. The
+        // first chunk's last CTC frame is only two spectrogram frames long.
+        const row = (ids, frames) => ({
+          word_timestamp_logits: new Tensor("float32", Float32Array.from(ids.flatMap((id) => [0, 1, 2, 3].map((i) => (i === id ? 10 : 0) - Math.log(Math.exp(10) + 3)))), [1, ids.length, 4]),
+          word_boundary_logits: new Tensor("float32", new Float32Array(frames * 2), [1, frames, 2]),
+        });
+        const rows = [row([2, 3], 10), row([3, 2, 1], 24)];
+        const result = await pipe.processor.align_word_timestamps("Straße ... word", rows, "de", false);
+        expect(result.chunks).toBeCloseToNested([
+          { text: "Straße", timestamp: [0.08, 0.18] },
+          { text: "word", timestamp: [0.26, 0.34] },
+        ]);
+        expect(await pipe.processor.align_word_timestamps("...", [])).toEqual({ chunks: [] });
+      });
+    });
     describe("whisper (tiny-random)", () => {
       const model_id = "Xenova/tiny-random-WhisperForConditionalGeneration";
       const SAMPLING_RATE = 16000;
