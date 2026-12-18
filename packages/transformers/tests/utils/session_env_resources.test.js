@@ -47,7 +47,7 @@ describe("Session-scoped resource loading", () => {
         const cache = await new AssetLoadingContext({ env: { fetch } }).getCache();
 
         await expect(cache.match("https://huggingface.co/org/model/resolve/main/model.onnx")).resolves.toBeUndefined();
-        expect(fetch).toHaveBeenCalledWith("https://huggingface.co/org/model/raw/main/model.onnx");
+        expect(fetch).toHaveBeenCalledWith("https://huggingface.co/api/models/org/model/revision/main?blobs=true", expect.anything());
       } finally {
         env.experimental_useCrossOriginStorage = originalExperimental;
         env.useBrowserCache = originalUseBrowserCache;
@@ -61,13 +61,136 @@ describe("Session-scoped resource loading", () => {
       }
     });
 
-    it("should use the scoped fetch for LFS pointer lookups", async () => {
+    it("should use the scoped fetch for file listing lookups", async () => {
       const fetch = jest.fn(async () => new Response("version https://git-lfs.github.com/spec/v1\noid sha256:abc123\n"));
       const cache = new CrossOriginStorage({ fetch });
 
-      await cache.match("https://huggingface.co/org/model/resolve/main/model.onnx");
+      await cache.match("https://huggingface.co/org/scoped-model/resolve/main/model.onnx");
 
-      expect(fetch).toHaveBeenCalledWith("https://huggingface.co/org/model/raw/main/model.onnx");
+      expect(fetch).toHaveBeenCalledWith("https://huggingface.co/api/models/org/scoped-model/revision/main?blobs=true", expect.anything());
+    });
+
+    describe("File listings", () => {
+      const OLD_COMMIT = "a".repeat(40);
+      const NEW_COMMIT = "b".repeat(40);
+      const OLD_HASH = "1".repeat(64);
+      const NEW_HASH = "2".repeat(64);
+      const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+      /** @type {Map<string, string>} */
+      let hashCache;
+      /** @type {Map<string, Blob>} */
+      let storage;
+      /** @type {jest.Mock} */
+      let getFileHandle;
+
+      // Each test uses its own repo: listings are looked up once per page, so they outlive a test.
+      const fileUrl = (repo, revision, path) => `https://huggingface.co/org/${repo}/resolve/${revision}/${path}`;
+      const listingUrl = (repo, revision) => `https://huggingface.co/api/models/org/${repo}/revision/${revision}?blobs=true`;
+      const listingResponse = (sha, siblings) => new Response(JSON.stringify({ sha, siblings }));
+      const storeListing = (repo, revision, commit, files) => hashCache.set(listingUrl(repo, revision), JSON.stringify({ commit, files }));
+
+      beforeEach(() => {
+        hashCache = new Map();
+        storage = new Map();
+        globalThis.caches = {
+          open: async () => ({
+            match: async (key) => (hashCache.has(key) ? new Response(hashCache.get(key)) : undefined),
+            put: async (key, response) => void hashCache.set(key, await response.text()),
+            delete: async (key) => hashCache.delete(key),
+          }),
+        };
+        getFileHandle = jest.fn(async ({ value }, { create } = {}) => {
+          if (!storage.has(value) && !create) throw new Error("NotFoundError");
+          return {
+            getFile: async () => storage.get(value),
+            createWritable: async () => {
+              const chunks = [];
+              return {
+                write: async (chunk) => void chunks.push(chunk),
+                close: async () => void storage.set(value, new Blob(chunks)),
+              };
+            },
+          };
+        });
+        Object.defineProperty(globalThis, "navigator", { configurable: true, value: { crossOriginStorage: { getFileHandle } } });
+      });
+
+      afterEach(() => {
+        if (navigatorDescriptor) {
+          Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+        } else {
+          delete globalThis.navigator;
+        }
+      });
+
+      it("should use a stored listing without waiting and look it up again once per page", async () => {
+        storeListing("stored", "main", OLD_COMMIT, { "model.onnx": OLD_HASH });
+        storage.set(OLD_HASH, new Blob(["old"]));
+        // A lookup that never settles: matching must not wait for it.
+        const fetch = jest.fn(() => new Promise(() => {}));
+
+        const first = await new CrossOriginStorage({ fetch }).match(fileUrl("stored", "main", "model.onnx"));
+        const second = await new CrossOriginStorage({ fetch }).match(fileUrl("stored", "main", "model.onnx"));
+
+        await expect(first.text()).resolves.toBe("old");
+        await expect(second.text()).resolves.toBe("old");
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetch).toHaveBeenCalledWith(listingUrl("stored", "main"), expect.anything());
+      });
+
+      it("should store a file overwritten on its branch under its new hash", async () => {
+        storeListing("overwritten", "main", OLD_COMMIT, { "model.onnx": OLD_HASH });
+        const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "model.onnx", lfs: { sha256: NEW_HASH } }]));
+        const cache = new CrossOriginStorage({ fetch });
+        const url = fileUrl("overwritten", "main", "model.onnx");
+
+        await expect(cache.match(url)).resolves.toBeUndefined();
+        await cache.put(url, new Response("new"));
+
+        expect(storage.has(OLD_HASH)).toBe(false);
+        await expect(storage.get(NEW_HASH).text()).resolves.toBe("new");
+        expect(JSON.parse(hashCache.get(listingUrl("overwritten", "main")))).toEqual({ commit: NEW_COMMIT, files: { "model.onnx": NEW_HASH } });
+      });
+
+      it("should load without cross-origin storage when no listing is stored and the lookup fails", async () => {
+        const fetch = jest.fn(async () => Promise.reject(new TypeError("Failed to fetch")));
+        const cache = new CrossOriginStorage({ fetch });
+        const url = fileUrl("offline", "main", "model.onnx");
+
+        await expect(cache.match(url)).resolves.toBeUndefined();
+        await cache.put(url, new Response("bytes"));
+
+        expect(getFileHandle).not.toHaveBeenCalled();
+        expect(hashCache.size).toBe(0);
+      });
+
+      it("should not look up a stored listing of a commit again", async () => {
+        storeListing("pinned", OLD_COMMIT, OLD_COMMIT, { "model.onnx": OLD_HASH });
+        storage.set(OLD_HASH, new Blob(["pinned"]));
+        const fetch = jest.fn();
+
+        const response = await new CrossOriginStorage({ fetch }).match(fileUrl("pinned", OLD_COMMIT, "model.onnx"));
+
+        await expect(response.text()).resolves.toBe("pinned");
+        expect(fetch).not.toHaveBeenCalled();
+      });
+
+      it("should key the computed hash of a file in Git by its commit", async () => {
+        const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "config.json" }]));
+        const cache = new CrossOriginStorage({ fetch });
+        const url = fileUrl("git", "main", "config.json");
+        const pinnedUrl = fileUrl("git", NEW_COMMIT, "config.json");
+
+        await cache.put(url, new Response("{}"));
+        for (let i = 0; i < 100 && !hashCache.has(pinnedUrl); ++i) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+
+        expect(hashCache.has(url)).toBe(false);
+        expect(storage.has(hashCache.get(pinnedUrl))).toBe(true);
+        await expect((await cache.match(url)).text()).resolves.toBe("{}");
+      });
     });
   });
 

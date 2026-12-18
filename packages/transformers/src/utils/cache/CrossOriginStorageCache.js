@@ -18,6 +18,72 @@ const HASH_CACHE_NAME = 'experimental_transformers-hash-cache';
 const makeHashDescriptor = (value) => ({ algorithm: HASH_ALGORITHM, value });
 
 /**
+ * How long a lookup of a repo's file listing may take. Only a first visit, with no stored listing, waits for it.
+ */
+const LISTING_TIMEOUT_MS = 4000;
+
+const COMMIT_PATTERN = /^[0-9a-f]{40}$/i;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+
+/**
+ * @typedef {Object} RepoListing
+ * @property {string} commit The commit the revision pointed to.
+ * @property {Record<string, string|null>} files For each file path, the SHA-256 of a file in Git LFS, or `null` for a file in Git.
+ */
+
+/**
+ * @typedef {Object} HubFile
+ * @property {string} listing URL of the revision's file listing, which is also its key in `HASH_CACHE_NAME`.
+ * @property {boolean} pinned Whether the revision is a commit hash, whose listing never changes.
+ * @property {string} path The file's path in the repo.
+ * @property {(commit: string) => string} at Returns the file's URL at the given commit.
+ */
+
+/**
+ * Parses a Hugging Face file URL (`<origin>/<repo>/resolve/<revision>/<path>`).
+ *
+ * @param {string} url
+ * @returns {HubFile|null} The file, or `null` for any other URL.
+ */
+const parseHubFile = (url) => {
+    try {
+        const { origin, pathname } = new URL(url);
+        const match = pathname.match(/^\/((?:[^/]+\/)?[^/]+)\/resolve\/([^/]+)\/(.+)$/);
+        if (!match) {
+            return null;
+        }
+        const [, repo, revision, path] = match;
+        return {
+            listing: `${origin}/api/models/${repo}/revision/${revision}?blobs=true`,
+            pinned: COMMIT_PATTERN.test(decodeURIComponent(revision)),
+            path: path.split('/').map(decodeURIComponent).join('/'),
+            at: (commit) => `${origin}/${repo}/resolve/${commit}/${path}`,
+        };
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * Returns `value` if it is a well-formed {@link RepoListing}, else `null`.
+ *
+ * @param {any} value
+ * @returns {RepoListing|null}
+ */
+const validateListing = (value) => {
+    const { commit, files } = value ?? {};
+    if (typeof commit !== 'string' || !COMMIT_PATTERN.test(commit) || !files || typeof files !== 'object') {
+        return null;
+    }
+    for (const hash of Object.values(files)) {
+        if (hash !== null && (typeof hash !== 'string' || !SHA256_PATTERN.test(hash))) {
+            return null;
+        }
+    }
+    return { commit, files };
+};
+
+/**
  * A cache implementation backed by the experimental `navigator.crossOriginStorage` API,
  * which allows sharing cached files (identified by content hash) across origins.
  *
@@ -26,12 +92,19 @@ const makeHashDescriptor = (value) => ({ algorithm: HASH_ALGORITHM, value });
  * @see https://github.com/explainers-by-googlers/cross-origin-storage
  */
 export class CrossOriginStorage {
+    /**
+     * Per listing URL: the listing an earlier visit stored, and this page's lookup. Shared by all
+     * instances, so that each listing is looked up at most once per page.
+     * @type {Map<string, { stored: Promise<RepoListing|null>, current: Promise<RepoListing|null> }>}
+     */
+    static #listings = new Map();
+
     /** @type {Promise<Cache> | null} */
     #hashCache = null;
 
     /**
      * @param {Object} [options]
-     * @param {(input: string | URL, init?: any) => Promise<any>} [options.fetch] Fetch implementation used for LFS pointer lookups. Defaults to `env.fetch`.
+     * @param {(input: string | URL, init?: any) => Promise<any>} [options.fetch] Fetch implementation used for file listing lookups. Defaults to `env.fetch`.
      */
     constructor(options = {}) {
         this.fetch = options.fetch ?? env.fetch;
@@ -65,7 +138,7 @@ export class CrossOriginStorage {
      * @returns {Promise<Response|undefined>} The cached `Response`, or `undefined` if not found.
      */
     match = async (request) => {
-        const hashValue = await this._getFileHash(request);
+        const { hash: hashValue } = await this._resolveFile(request);
         if (!hashValue) {
             return undefined;
         }
@@ -85,33 +158,34 @@ export class CrossOriginStorage {
     /**
      * Stores a response in cross-origin storage, keyed by its SHA-256 hash.
      *
-     * For LFS-backed URLs the hash is resolved cheaply via `_getFileHash` (which checks
-     * `HASH_CACHE_NAME` first, then falls back to fetching the Git LFS pointer file)
-     * without reading the response body a second time.
+     * For files in Git LFS, the hash comes from the repo's file listing, without reading the
+     * response body a second time. `put` waits for this page's lookup of the listing, so that a
+     * file downloaded after a change on its branch is not stored under the hash it had before.
      *
-     * For non-LFS resources the hash is unknown upfront.  In that case the body is consumed
+     * For other resources the hash is unknown upfront.  In that case the body is consumed
      * in the background: the stream is read to compute the content hash, the file is written
      * into cross-origin storage, and the computed hash is persisted to `HASH_CACHE_NAME`
      * so that future `match` calls can resolve the file without a network round-trip.
+     * Without a key that stays valid for those contents (see `_resolveFile`), nothing is stored.
      *
      * Implements `CacheInterface.put`.
      *
-     * @param {string} request The URL of the resource (used as the hash-cache key).
+     * @param {string} request The URL of the resource.
      * @param {Response} response The response whose body will be written to the cache.
      * @returns {Promise<void>}
      */
     put = async (request, response) => {
-        const hashValue = await this._getFileHash(request);
+        const { hash: hashValue, key } = await this._resolveFile(request, true);
 
         if (hashValue) {
-            // Fast path: LFS hash already known. Consume the body and store directly.
+            // Fast path: hash already known. Consume the body and store directly.
             const blob = await response.blob();
             await this._storeBlobInCOS(blob, hashValue);
-        } else {
+        } else if (key) {
             // Slow path: hash unknown. Process in the background so put() returns promptly.
             // The caller already holds a reference to the original response; we receive it
             // here only to buffer and hash its body.
-            this._processAndStore(request, response.body);
+            this._processAndStore(key, response.body);
         }
     };
 
@@ -141,7 +215,7 @@ export class CrossOriginStorage {
      * Called fire-and-forget from `put` — errors are swallowed so failures never surface to
      * the caller.
      *
-     * @param {string} request The original resource URL.
+     * @param {string} request The hash-cache key from `_resolveFile`.
      * @param {ReadableStream} stream The response body stream to consume.
      * @returns {Promise<void>}
      */
@@ -171,10 +245,10 @@ export class CrossOriginStorage {
     /**
      * Deletes the cache entry for the given request.
      *
-     * Removes the hash entry from `HASH_CACHE_NAME`. Note: cross-origin storage itself does not
-     * expose a delete API, so only the local hash mapping is removed. For non-LFS URLs this
-     * permanently prevents `match` from resolving the file. For LFS-backed URLs, `match` will
-     * re-fetch the LFS pointer file on the next call and repopulate the hash cache automatically.
+     * Removes the computed hash entry from `HASH_CACHE_NAME`, which permanently prevents `match`
+     * from resolving that file. Cross-origin storage itself does not expose a delete API, and the
+     * hash of a file in Git LFS comes from its repo's file listing: for such files nothing is
+     * deleted, and `delete` resolves to `false`.
      *
      * Implements `CacheInterface.delete`.
      *
@@ -183,8 +257,12 @@ export class CrossOriginStorage {
      */
     delete = async (request) => {
         try {
+            const { hash, key } = await this._resolveFile(request);
+            if (!hash || !key) {
+                return false;
+            }
             const hashCache = await this._getHashCache();
-            return await hashCache.delete(request);
+            return await hashCache.delete(key);
         } catch {
             return false;
         }
@@ -193,58 +271,117 @@ export class CrossOriginStorage {
     /**
      * Resolves the SHA-256 hash for a given URL.
      *
-     * Returns the cached hash immediately if one has been persisted to `HASH_CACHE_NAME`.
-     * Otherwise falls back to `_getLfsFileHash` to retrieve the hash from the Hugging Face
-     * LFS pointer file, persisting the result to `HASH_CACHE_NAME` for future lookups.
+     * For a Hugging Face file URL, the hash of a file in Git LFS comes from the file listing of
+     * its repo revision (see `_getListing`). A file in Git has no hash in the listing: its hash is
+     * computed when it is first downloaded, and persisted to `HASH_CACHE_NAME` under its URL at
+     * the listed commit, since a branch can change while a commit's files never do.
      *
-     * Returns `null` if the hash cannot be determined (e.g. non-LFS URL with no cached entry).
+     * Any other URL keeps its computed hash under the URL itself.
      *
      * @param {string} url The resource URL to resolve a hash for.
-     * @returns {Promise<string|null>} The hex-encoded SHA-256 hash, or `null` if unavailable.
+     * @param {boolean} [fresh=false] Whether to wait for this page's lookup of the listing.
+     * @returns {Promise<{ hash: string|null, key: string|null }>} The hex-encoded SHA-256 hash, or `null` if
+     * unavailable, and the `HASH_CACHE_NAME` key for a computed hash, or `null` if the hash comes from a
+     * listing or no listing is available.
      */
-    _getFileHash = async (url) => {
+    _resolveFile = async (url, fresh = false) => {
+        let key = url;
+        const file = parseHubFile(url);
+        if (file) {
+            const listing = await this._getListing(file, fresh);
+            const hash = listing && Object.hasOwn(listing.files, file.path) ? listing.files[file.path] : undefined;
+            if (hash) {
+                return { hash, key: null };
+            }
+            key = hash === null ? file.at(listing.commit) : null;
+            if (!key) {
+                return { hash: null, key: null };
+            }
+        }
         try {
             const hashCache = await this._getHashCache();
-            const cached = await hashCache.match(url);
-            if (cached) {
-                return cached.text();
-            }
+            const cached = await hashCache.match(key);
+            return { hash: cached ? await cached.text() : null, key };
+        } catch {
+            return { hash: null, key };
+        }
+    };
 
-            const hash = await this._getLfsFileHash(url);
-            if (hash) {
-                await hashCache.put(url, new Response(hash));
-                return hash;
-            }
+    /**
+     * Returns the file listing of a Hugging Face file's repo revision.
+     *
+     * A listing an earlier visit stored in `HASH_CACHE_NAME` is used without waiting, so loading
+     * never blocks on the network and works offline. Unless the revision is a commit, the listing
+     * is looked up again in the background, at most once per page, so that a change on the branch
+     * reaches the next load. Only when no listing is stored does `match` wait for the lookup, up to
+     * `LISTING_TIMEOUT_MS`.
+     *
+     * @param {HubFile} file
+     * @param {boolean} [fresh=false] Whether to wait for this page's lookup even if a listing is stored.
+     * @returns {Promise<RepoListing|null>} The listing, or `null` if none is stored and the lookup failed.
+     */
+    _getListing = async (file, fresh = false) => {
+        let entry = CrossOriginStorage.#listings.get(file.listing);
+        if (!entry) {
+            const stored = this._readListing(file.listing);
+            // A commit's files never change, so its stored listing needs no lookup.
+            const current = stored.then((known) => (known && file.pinned ? known : this._fetchListing(file.listing)));
+            entry = { stored, current };
+            CrossOriginStorage.#listings.set(file.listing, entry);
+        }
+        // For a branch, `fresh` ignores the stored listing even when the lookup fails: it may predate
+        // a change, and a hash computed from a new download must not be filed under its old commit.
+        return (!fresh && (await entry.stored)) || entry.current;
+    };
 
-            return null;
+    /**
+     * Reads a listing stored in `HASH_CACHE_NAME`.
+     *
+     * @param {string} listingUrl
+     * @returns {Promise<RepoListing|null>}
+     */
+    _readListing = async (listingUrl) => {
+        try {
+            const hashCache = await this._getHashCache();
+            const cached = await hashCache.match(listingUrl);
+            return cached ? validateListing(await cached.json()) : null;
         } catch {
             return null;
         }
     };
 
     /**
-     * Attempts to retrieve the SHA-256 hash for a Hugging Face resource URL from its raw
-     * Git LFS pointer file.
+     * Fetches a listing from the Hub's revision API, which returns the commit (`sha`) and the
+     * SHA-256 of each file in Git LFS (`siblings[].lfs.sha256`), and stores it in `HASH_CACHE_NAME`.
      *
-     * Only applicable to URLs containing `/resolve/` (i.e. Hugging Face resolved file URLs).
-     * The `/resolve/` segment is rewritten to `/raw/` to fetch the LFS pointer directly.
-     * Returns `null` for non-LFS URLs or when the network request fails.
-     *
-     * @see https://huggingface.co/docs/hub/en/storage-backends#xet
-     * @param {string} url The resolved Hugging Face URL of the resource.
-     * @returns {Promise<string|null>} The hex-encoded SHA-256 hash, or `null` if unavailable.
+     * @see https://huggingface.co/docs/hub/en/api#get-apimodelsrepoidrevisionrevision
+     * @param {string} listingUrl
+     * @returns {Promise<RepoListing|null>} The listing, or `null` if the request fails or times out.
      */
-    _getLfsFileHash = async (url) => {
-        if (!url.includes('/resolve/')) {
-            return null;
-        }
-
-        const rawUrl = url.replace('/resolve/', '/raw/');
-
+    _fetchListing = async (listingUrl) => {
         try {
-            const text = await this.fetch(rawUrl).then((r) => r.text());
-            const match = text.match(/^oid sha256:([0-9a-f]+)$/m);
-            return match ? match[1] : null;
+            const response = await this.fetch(listingUrl, { signal: AbortSignal.timeout(LISTING_TIMEOUT_MS) });
+            if (!response.ok) {
+                return null;
+            }
+            const { sha, siblings } = await response.json();
+            /** @type {Record<string, string|null>} */
+            const files = {};
+            for (const { rfilename, lfs } of Array.isArray(siblings) ? siblings : []) {
+                if (typeof rfilename === 'string') {
+                    files[rfilename] = lfs?.sha256 ?? null;
+                }
+            }
+            const listing = validateListing({ commit: sha, files });
+            if (listing) {
+                try {
+                    const hashCache = await this._getHashCache();
+                    await hashCache.put(listingUrl, new Response(JSON.stringify(listing)));
+                } catch {
+                    // Cache API unavailable (e.g. non-secure context): the listing serves this page only.
+                }
+            }
+            return listing;
         } catch {
             return null;
         }
