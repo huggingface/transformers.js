@@ -69,7 +69,11 @@ export class AssetLoadingContext {
     }
 
     getCache() {
-        return (this.cache ??= getCacheForEnvironment(this.settings, this.options.cache_dir));
+        return (this.cache ??= getCacheForEnvironment(
+            this.settings,
+            this.options.cache_dir,
+            this.options.local_files_only,
+        ));
     }
 
     /** @param {URL|string} urlOrPath */
