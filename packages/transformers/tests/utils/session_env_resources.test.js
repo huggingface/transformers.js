@@ -1,5 +1,6 @@
 import { jest } from "@jest/globals";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 import { CrossOriginStorage } from "../../src/utils/cache/CrossOriginStorageCache.js";
 import { env, resolveEnv } from "../../src/env.js";
@@ -75,7 +76,9 @@ describe("Session-scoped resource loading", () => {
       const NEW_COMMIT = "b".repeat(40);
       const OLD_HASH = "1".repeat(64);
       const NEW_HASH = "2".repeat(64);
-      const BLOB_ID = "c".repeat(40);
+      // The Git blob ID of a file, as the Hub lists it.
+      const gitBlobId = (text) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+      const BLOB_ID = gitBlobId("{}");
       const BLOB_KEY = `https://huggingface.co/git-blobs/${BLOB_ID}`;
       const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 
@@ -194,6 +197,21 @@ describe("Session-scoped resource loading", () => {
         expect(hashCache.has(url)).toBe(false);
         expect(storage.has(hashCache.get(BLOB_KEY))).toBe(true);
         await expect((await cache.match(url)).text()).resolves.toBe("{}");
+      });
+
+      it.each([
+        ["the listing predates the download", "old", "new"],
+        ["the download predates the listing", "new", "old"],
+      ])("should not store a file in Git whose contents differ from its listed blob ID when %s", async (_, listed, downloaded) => {
+        const repo = `race-${listed}`;
+        const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "config.json", blobId: gitBlobId(listed) }]));
+        const cache = new CrossOriginStorage({ fetch });
+
+        await cache.put(fileUrl(repo, "main", "config.json"), new Response(downloaded));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        expect(hashCache.has(`https://huggingface.co/git-blobs/${gitBlobId(listed)}`)).toBe(false);
+        expect(storage.size).toBe(0);
       });
 
       it("should keep an unchanged file in Git readable offline after its branch moves", async () => {

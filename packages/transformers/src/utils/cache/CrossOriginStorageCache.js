@@ -188,7 +188,7 @@ export class CrossOriginStorage {
      * @returns {Promise<void>}
      */
     put = async (request, response) => {
-        const { hash: hashValue, key } = await this._resolveFile(request, true);
+        const { hash: hashValue, key, blobId } = await this._resolveFile(request, true);
 
         if (hashValue) {
             // Fast path: hash already known. Consume the body and store directly.
@@ -198,7 +198,7 @@ export class CrossOriginStorage {
             // Slow path: hash unknown. Process in the background so put() returns promptly.
             // The caller already holds a reference to the original response; we receive it
             // here only to buffer and hash its body.
-            this._processAndStore(key, response.body);
+            this._processAndStore(key, response.body, blobId);
         }
     };
 
@@ -228,17 +228,25 @@ export class CrossOriginStorage {
      * Called fire-and-forget from `put` — errors are swallowed so failures never surface to
      * the caller.
      *
+     * If `blobId` is given, nothing is stored unless the downloaded bytes have that Git blob ID: a
+     * branch can move between the listing lookup and the download, and a hash must never be filed
+     * under the blob ID of different contents.
+     *
      * @param {string} request The hash-cache key from `_resolveFile`.
      * @param {ReadableStream} stream The response body stream to consume.
+     * @param {string} [blobId] The Git blob ID the listing gives for the file.
      * @returns {Promise<void>}
      */
-    _processAndStore = async (request, stream) => {
+    _processAndStore = async (request, stream, blobId) => {
         try {
             const chunks = [];
             for await (const chunk of stream) {
                 chunks.push(chunk);
             }
             const blob = new Blob(chunks);
+            if (blobId && (await this._getGitBlobId(blob)) !== blobId.toLowerCase()) {
+                return;
+            }
             const hashHex = await this._getBlobHash(blob);
 
             await this._storeBlobInCOS(blob, hashHex);
@@ -295,12 +303,14 @@ export class CrossOriginStorage {
      *
      * @param {string} url The resource URL to resolve a hash for.
      * @param {boolean} [fresh=false] Whether to wait for this page's lookup of the listing.
-     * @returns {Promise<{ hash: string|null, key: string|null }>} The hex-encoded SHA-256 hash, or `null` if
-     * unavailable, and the `HASH_CACHE_NAME` key for a computed hash, or `null` if the hash comes from a
-     * listing or no listing is available.
+     * @returns {Promise<{ hash: string|null, key: string|null, blobId?: string }>} The hex-encoded SHA-256
+     * hash, or `null` if unavailable; the `HASH_CACHE_NAME` key for a computed hash, or `null` if the hash
+     * comes from a listing or no listing is available; and the Git blob ID of a file in Git.
      */
     _resolveFile = async (url, fresh = false) => {
         let key = url;
+        /** @type {string|undefined} */
+        let blobId;
         const file = parseHubFile(url);
         if (file) {
             const listing = await this._getListing(file, fresh);
@@ -309,7 +319,7 @@ export class CrossOriginStorage {
                 if (hash) {
                     return { hash, key: null };
                 }
-                const blobId = getOwn(listing.blobs, file.path);
+                blobId = getOwn(listing.blobs, file.path);
                 if (!blobId) {
                     return { hash: null, key: null };
                 }
@@ -323,9 +333,9 @@ export class CrossOriginStorage {
         try {
             const hashCache = await this._getHashCache();
             const cached = await hashCache.match(key);
-            return { hash: cached ? await cached.text() : null, key };
+            return { hash: cached ? await cached.text() : null, key, blobId };
         } catch {
-            return { hash: null, key };
+            return { hash: null, key, blobId };
         }
     };
 
@@ -423,12 +433,22 @@ export class CrossOriginStorage {
      * Computes the SHA-256 hash of a `Blob`'s contents.
      *
      * @param {Blob} blob The blob to hash.
+     * @param {string} [algorithm] The Web Crypto digest algorithm. Defaults to SHA-256.
      * @returns {Promise<string>} The lowercase hex-encoded SHA-256 hash.
      */
-    _getBlobHash = async (blob) => {
+    _getBlobHash = async (blob, algorithm = HASH_ALGORITHM) => {
         const arrayBuffer = await blob.arrayBuffer();
-        const hashBuffer = await crypto.subtle.digest(HASH_ALGORITHM, arrayBuffer);
+        const hashBuffer = await crypto.subtle.digest(algorithm, arrayBuffer);
         const hashArray = Array.from(new Uint8Array(hashBuffer));
         return hashArray.map((byte) => byte.toString(16).padStart(2, '0')).join('');
     };
+
+    /**
+     * Computes the Git blob ID of a `Blob`'s contents: the SHA-1 of a `blob <size>` header, a NUL
+     * byte, and the contents.
+     *
+     * @param {Blob} blob The blob to identify.
+     * @returns {Promise<string>} The lowercase hex-encoded blob ID.
+     */
+    _getGitBlobId = (blob) => this._getBlobHash(new Blob([`blob ${blob.size}\0`, blob]), 'SHA-1');
 }
