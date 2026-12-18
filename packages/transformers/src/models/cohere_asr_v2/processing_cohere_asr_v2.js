@@ -18,11 +18,11 @@ function usesNoSpaces(text, language) {
 }
 
 export class CohereAsrV2Processor extends CohereAsrProcessor {
-    /** @type {{ path: string, options: import('../../utils/hub.js').PretrainedOptions } | null} */
-    #alignment_source = null;
+    /** @private @type {{ path: string, options: import('../../utils/hub.js').PretrainedOptions } | null} */
+    _alignment_source = null;
 
-    /** @type {Promise<PreTrainedTokenizer> | null} */
-    #alignment_promise = null;
+    /** @private @type {Promise<PreTrainedTokenizer> | null} */
+    _alignment_promise = null;
 
     /**
      * The alignment tokenizer used for word-level timestamping, once loaded.
@@ -45,7 +45,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
             options.progress_callback instanceof DefaultProgressCallback
                 ? options.progress_callback.callback
                 : options.progress_callback;
-        processor.#alignment_source = {
+        processor._alignment_source = {
             path: pretrained_model_name_or_path,
             options: {
                 ...pick(options, ['cache_dir', 'local_files_only', 'revision', 'env']),
@@ -58,17 +58,18 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
     /**
      * Resolve `components.alignment_tokenizer`, deferring `alignment_tokenizer/` loads until word timing is requested
      * so plain transcription works without timing assets.
+     * @private
      * @returns {Promise<PreTrainedTokenizer>}
      */
-    async #get_alignment_tokenizer() {
+    async _get_alignment_tokenizer() {
         if (this.components.alignment_tokenizer) {
             return this.components.alignment_tokenizer;
         }
-        if (!this.#alignment_source) {
+        if (!this._alignment_source) {
             throw new Error('CohereAsrV2Processor requires an alignment_tokenizer component for word timing.');
         }
-        const { path, options } = this.#alignment_source;
-        this.#alignment_promise ??= Promise.all(
+        const { path, options } = this._alignment_source;
+        this._alignment_promise ??= Promise.all(
             ['tokenizer.json', 'tokenizer_config.json'].map((file) =>
                 getModelJSON(path, `alignment_tokenizer/${file}`, true, options),
             ),
@@ -76,13 +77,13 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
             .then(([json, config]) => {
                 const tokenizer = new PreTrainedTokenizer(json, config);
                 this.components.alignment_tokenizer = tokenizer;
-                this.#alignment_source = null;
+                this._alignment_source = null;
                 return tokenizer;
             })
             .finally(() => {
-                this.#alignment_promise = null;
+                this._alignment_promise = null;
             });
-        return this.#alignment_promise;
+        return this._alignment_promise;
     }
 
     /**
@@ -146,7 +147,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
      * @private
      */
     async _alignment_targets(text, language) {
-        const alignmentTokenizer = await this.#get_alignment_tokenizer();
+        const alignmentTokenizer = await this._get_alignment_tokenizer();
         const blank = alignmentTokenizer.convert_tokens_to_ids(this.config.word_start_token ?? '▁');
         const words = this._split_words(text, language).map((word) => ({
             text: word,
