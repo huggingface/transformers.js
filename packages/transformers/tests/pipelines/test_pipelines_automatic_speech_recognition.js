@@ -1,4 +1,4 @@
-import { pipeline, AutomaticSpeechRecognitionPipeline, Tensor } from "../../src/transformers.js";
+import { pipeline, AutomaticSpeechRecognitionPipeline, CohereAsrV2Processor, PreTrainedTokenizer, Tensor } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
 import { getModelFile } from "../../src/utils/hub.js";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -21,32 +21,100 @@ export default () => {
       }, MAX_MODEL_LOAD_TIME);
       afterAll(() => pipe?.dispose());
 
-      it("transcribes offline without alignment assets and retries word timing once they are restored", async () => {
-        const root = await mkdtemp(join(tmpdir(), "cohere-offline-"));
-        const source = join(root, "source");
-        const directory = join(root, "offline");
-        const alignment = join(source, "alignment_tokenizer");
-        const audio = new Float32Array(4000);
-        let offline;
-        try {
-          const files = ["config.json", "generation_config.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx"];
-          for (const file of files) {
-            const destination = join(source, file);
-            await mkdir(dirname(destination), { recursive: true });
-            await writeFile(destination, await getModelFile(model, file));
+      it(
+        "transcribes offline without alignment assets and retries word timing once they are restored",
+        async () => {
+          const root = await mkdtemp(join(tmpdir(), "cohere-offline-"));
+          const source = join(root, "source");
+          const directory = join(root, "offline");
+          const alignment = join(source, "alignment_tokenizer");
+          const audio = new Float32Array(4000);
+          let offline;
+          try {
+            const files = ["config.json", "generation_config.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json", "onnx/encoder_model.onnx", "onnx/decoder_model_merged.onnx"];
+            for (const file of files) {
+              const destination = join(source, file);
+              await mkdir(dirname(destination), { recursive: true });
+              await writeFile(destination, await getModelFile(model, file));
+            }
+            await cp(source, directory, { recursive: true, filter: (path) => path !== alignment });
+            offline = await pipeline(PIPELINE_ID, directory, { dtype: "fp32", local_files_only: true });
+            expect(offline.processor.alignment_tokenizer).toBeUndefined();
+            expect(await offline(audio)).toEqual({ text: "word word" });
+            await expect(offline(audio, { return_timestamps: "word" })).rejects.toThrow(/alignment_tokenizer/);
+            expect(offline.processor.alignment_tokenizer).toBeUndefined();
+            await cp(alignment, join(directory, "alignment_tokenizer"), { recursive: true });
+            const result = await offline(audio, { return_timestamps: "word" });
+            expect(result.chunks.map((word) => word.text)).toEqual(["word", "word"]);
+            expect(offline.processor.alignment_tokenizer).toBeInstanceOf(PreTrainedTokenizer);
+            expect(offline.processor.alignment_tokenizer).toBe(offline.processor.components.alignment_tokenizer);
+          } finally {
+            await offline?.dispose();
+            await rm(root, { recursive: true, force: true });
           }
-          await cp(source, directory, { recursive: true, filter: (path) => path !== alignment });
-          offline = await pipeline(PIPELINE_ID, directory, { dtype: "fp32", local_files_only: true });
-          expect(await offline(audio)).toEqual({ text: "word word" });
-          await expect(offline(audio, { return_timestamps: "word" })).rejects.toThrow(/alignment_tokenizer/);
-          await cp(alignment, join(directory, "alignment_tokenizer"), { recursive: true });
-          const result = await offline(audio, { return_timestamps: "word" });
-          expect(result.chunks.map((word) => word.text)).toEqual(["word", "word"]);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it("shares one lazy alignment_tokenizer load across concurrent calls and reuses a supplied component", async () => {
+        const cache_dir = await mkdtemp(join(tmpdir(), "cohere-lazy-cache-"));
+        const assets = new Map(await Promise.all(["preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"].map(async (file) => [file, await getModelFile(model, file)])));
+        const requested = [];
+        const customEnv = {
+          allowLocalModels: false,
+          allowRemoteModels: true,
+          fetch: async (url) => {
+            const match = /\/resolve\/main\/(.+)$/.exec(String(url));
+            const file = match?.[1];
+            requested.push(file);
+            const body = assets.get(file);
+            return body ? new Response(body, { status: 200, headers: { "Content-Type": "application/json" } }) : new Response(null, { status: 404 });
+          },
+        };
+        try {
+          const processor = await CohereAsrV2Processor.from_pretrained("test/cohere-v2", { cache_dir, env: customEnv });
+          expect(processor.alignment_tokenizer).toBeUndefined();
+          expect(requested.filter((file) => file?.startsWith("alignment_tokenizer/"))).toEqual([]);
+
+          // 1 CTC frame (6 spectrogram frames) with 2 distinct labels exercises the single-chunk split=2 path.
+          const singleFrameRow = {
+            word_timestamp_logits: new Tensor("float32", Float32Array.of(-10, 5, -10, 5), [1, 1, 4]),
+            word_boundary_logits: new Tensor("float32", new Float32Array(6 * 2), [1, 6, 2]),
+          };
+          requested.length = 0;
+          const [spaced, noSpace] = await Promise.all([processor.align_word_timestamps("word Straße", [singleFrameRow], "de", false), processor.align_word_timestamps("word", [singleFrameRow], "ja", false)]);
+          expect(requested.sort()).toEqual(["alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"]);
+          expect(processor.alignment_tokenizer).toBeInstanceOf(PreTrainedTokenizer);
+          expect(spaced.chunks).toBeCloseToNested([
+            { text: "word", timestamp: [0, 0.04] },
+            { text: "Straße", timestamp: [0.04, 0.06] },
+          ]);
+          expect(noSpace.chunks).toBeCloseToNested([{ text: "word", timestamp: [0, 0.06] }]);
+
+          requested.length = 0;
+          const firstTokenizer = processor.alignment_tokenizer;
+          await processor.align_word_timestamps("word", [singleFrameRow], "en", false);
+          expect(processor.alignment_tokenizer).toBe(firstTokenizer);
+          expect(requested).toEqual([]);
+
+          const injected = new CohereAsrV2Processor(processor.config, {
+            feature_extractor: processor.feature_extractor,
+            tokenizer: processor.tokenizer,
+            alignment_tokenizer: firstTokenizer,
+          });
+          expect(injected.alignment_tokenizer).toBe(firstTokenizer);
+          expect(await injected.align_word_timestamps("word", [singleFrameRow], "en", false)).toEqual(noSpace);
+          expect(requested).toEqual([]);
+
+          const missing = new CohereAsrV2Processor(processor.config, {
+            feature_extractor: processor.feature_extractor,
+            tokenizer: processor.tokenizer,
+          });
+          await expect(missing.align_word_timestamps("word", [singleFrameRow], "en", false)).rejects.toThrow(/alignment_tokenizer/);
         } finally {
-          await offline?.dispose();
-          await rm(root, { recursive: true, force: true });
+          await rm(cache_dir, { recursive: true, force: true });
         }
-      }, MAX_TEST_EXECUTION_TIME);
+      });
 
       it("resolves the prompt slots without tokenizing the template", () => {
         const processor = pipe.processor;

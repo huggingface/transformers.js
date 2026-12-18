@@ -2,8 +2,11 @@ import { CohereAsrProcessor } from '../cohere_asr/processing_cohere_asr.js';
 import { getModelJSON } from '../../utils/hub.js';
 import { PreTrainedTokenizer } from '../../tokenization_utils.js';
 import { Tensor } from '../../utils/tensor.js';
-import { DefaultProgressCallback } from '../../utils/core.js';
+import { DefaultProgressCallback, pick } from '../../utils/core.js';
 import { max } from '../../utils/maths.js';
+
+// Compact timing rows always store the CTC blank at column 0.
+const BLANK = 0;
 
 function usesNoSpaces(text, language) {
     if (language != null) return language === 'ja' || language === 'zh';
@@ -15,31 +18,71 @@ function usesNoSpaces(text, language) {
 }
 
 export class CohereAsrV2Processor extends CohereAsrProcessor {
-    /** @private @type {() => Promise<PreTrainedTokenizer>} */
-    loadAlignmentTokenizer;
+    /** @type {{ path: string, options: import('../../utils/hub.js').PretrainedOptions } | null} */
+    #alignment_source = null;
 
-    /** @private @type {Promise<PreTrainedTokenizer>} */
-    alignmentTokenizer;
+    /** @type {Promise<PreTrainedTokenizer> | null} */
+    #alignment_promise = null;
 
     /**
-     * @param {string} path Model ID or local directory.
+     * The alignment tokenizer used for word-level timestamping, once loaded.
+     * @returns {PreTrainedTokenizer|undefined}
+     */
+    get alignment_tokenizer() {
+        return this.components.alignment_tokenizer;
+    }
+
+    /**
+     * @param {string} pretrained_model_name_or_path Model ID or local directory.
      * @param {import('../../processing_utils.js').PretrainedProcessorOptions} [options] Options shared by both tokenizers.
      */
-    static async from_pretrained(path, options = {}) {
-        const processor = /** @type {CohereAsrV2Processor} */ (await super.from_pretrained(path, options));
-        // Lazy loads report to the caller, without retaining startup's model buffers or totals.
-        if (options.progress_callback instanceof DefaultProgressCallback) {
-            options = { ...options, progress_callback: options.progress_callback.callback };
-        }
-        processor.loadAlignmentTokenizer = async () => {
-            const [json, config] = await Promise.all(
-                ['tokenizer.json', 'tokenizer_config.json'].map((file) =>
-                    getModelJSON(path, `alignment_tokenizer/${file}`, true, options),
-                ),
-            );
-            return new PreTrainedTokenizer(json, config);
+    static async from_pretrained(pretrained_model_name_or_path, options = {}) {
+        const processor = /** @type {CohereAsrV2Processor} */ (
+            await super.from_pretrained(pretrained_model_name_or_path, options)
+        );
+        // Lazy loads report to the caller without retaining startup's model buffers, session options, or totals.
+        const progress_callback =
+            options.progress_callback instanceof DefaultProgressCallback
+                ? options.progress_callback.callback
+                : options.progress_callback;
+        processor.#alignment_source = {
+            path: pretrained_model_name_or_path,
+            options: {
+                ...pick(options, ['cache_dir', 'local_files_only', 'revision', 'env']),
+                ...(progress_callback && { progress_callback }),
+            },
         };
         return processor;
+    }
+
+    /**
+     * Resolve `components.alignment_tokenizer`, deferring `alignment_tokenizer/` loads until word timing is requested
+     * so plain transcription works without timing assets.
+     * @returns {Promise<PreTrainedTokenizer>}
+     */
+    async #get_alignment_tokenizer() {
+        if (this.components.alignment_tokenizer) {
+            return this.components.alignment_tokenizer;
+        }
+        if (!this.#alignment_source) {
+            throw new Error('CohereAsrV2Processor requires an alignment_tokenizer component for word timing.');
+        }
+        const { path, options } = this.#alignment_source;
+        this.#alignment_promise ??= Promise.all(
+            ['tokenizer.json', 'tokenizer_config.json'].map((file) =>
+                getModelJSON(path, `alignment_tokenizer/${file}`, true, options),
+            ),
+        )
+            .then(([json, config]) => {
+                const tokenizer = new PreTrainedTokenizer(json, config);
+                this.components.alignment_tokenizer = tokenizer;
+                this.#alignment_source = null;
+                return tokenizer;
+            })
+            .finally(() => {
+                this.#alignment_promise = null;
+            });
+        return this.#alignment_promise;
     }
 
     /**
@@ -72,6 +115,12 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
         };
     }
 
+    /**
+     * Join chunk texts back together, using the appropriate separator for the language.
+     * @param {string[]} texts Decoded texts, one per chunk.
+     * @param {string|null} [language=null] Language code, or null to infer from script.
+     * @returns {string} The joined text.
+     */
     static join_chunks(texts, language = null) {
         const separator = usesNoSpaces(texts.join(''), language) ? '' : ' ';
         return texts
@@ -80,29 +129,33 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
             .join(separator);
     }
 
-    // Alignment targets: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L674-L706
-    async _alignment_targets(text, language) {
-        this.alignmentTokenizer ??= this.loadAlignmentTokenizer().catch((error) => {
-            this.alignmentTokenizer = null;
-            throw error;
-        });
-        const tokenizer = await this.alignmentTokenizer;
-        const blank = tokenizer.convert_tokens_to_ids('▁');
+    /**
+     * Word splitting: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L774-L798
+     * @private
+     */
+    _split_words(text, language) {
         const backend = this.tokenizer._tokenizer;
-        const normalized = backend.normalizer?.normalize(text) ?? text;
         const pieces = usesNoSpaces(text, language)
             ? this.tokenizer.tokenize(text)
-            : normalized.split(/[▁ ]+/u).filter(Boolean);
-        const words = pieces
-            .map((piece) => backend.decoder.decode([piece]))
-            .map((text) => ({
-                text,
-                labels: tokenizer.encode(text, { add_special_tokens: false }).filter((id) => id !== blank),
-            }));
-        const labels = words.flatMap((word) => word.labels);
-        const classes = [...new Set([blank, ...labels])];
+            : (backend.normalizer?.normalize(text) ?? text).split(/[▁ ]+/u).filter(Boolean);
+        return pieces.map((piece) => backend.decoder.decode([piece]));
+    }
+
+    /**
+     * Alignment targets: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L690-L810
+     * @private
+     */
+    async _alignment_targets(text, language) {
+        const alignmentTokenizer = await this.#get_alignment_tokenizer();
+        const blank = alignmentTokenizer.convert_tokens_to_ids(this.config.word_start_token ?? '▁');
+        const words = this._split_words(text, language).map((word) => ({
+            text: word,
+            labels: alignmentTokenizer.encode(word, { add_special_tokens: false }).filter((id) => id !== blank),
+        }));
+        const rawLabels = words.flatMap((word) => word.labels);
+        const classes = [...new Set([blank, ...rawLabels])];
         const indices = new Map(classes.map((id, i) => [id, i]));
-        return { words, classes, labels: labels.map((id) => indices.get(id)) };
+        return { words, classes, labels: rawLabels.map((id) => indices.get(id)) };
     }
 
     /**
@@ -115,6 +168,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
      */
     async align_word_timestamps(text, rows, language = null, refineBoundaries = true) {
         const targets = await this._alignment_targets(text, language);
+        if (!targets.labels.length) return { chunks: [] };
         return this._time_words(
             targets,
             rows.map((row) => compactRow(row, targets.classes)),
@@ -122,6 +176,7 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
         );
     }
 
+    /** @private */
     _time_words(targets, rows, refineBoundaries) {
         const { hop_length, sampling_rate } = this.feature_extractor.config;
         return timeWords(targets, rows, this.config, hop_length / sampling_rate, refineBoundaries);
@@ -158,12 +213,11 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
     }
 }
 
-// Keep just the classes used by this transcript.
+// Keep just the classes used by this transcript so full-vocabulary tensors can be freed immediately.
 function compactRow({ word_timestamp_logits, word_boundary_logits }, classes) {
     const [, count, vocab] = word_timestamp_logits.dims;
     const data = word_timestamp_logits.to('float32').data;
     const frames = Array.from({ length: count }, (_, t) => Float32Array.from(classes, (id) => data[t * vocab + id]));
-    // Copy boundary scores too: the caller can release all encoder outputs immediately.
     const boundary = Float32Array.from(word_boundary_logits.to('float32').data);
     return { frames, boundary };
 }
@@ -172,12 +226,12 @@ function minFrames(labels) {
     return labels.length + labels.filter((id, i) => id === labels[i - 1]).length;
 }
 
-// Python uses torchaudio forced_align and merge_tokens; the bounded Viterbi traceback here is local.
-// Viterbi over alternating blank/label states. A skip of two states is
-// legal only between different labels. Small rectangles store the chosen steps.
-// For larger ones, propagate the midpoint ancestor instead. Once the end state
-// is known, trace the two smaller rectangles through that exact midpoint.
-function alignFrames(frames, labels, blank, openEnd = false) {
+// Python delegates CTC forced alignment to C++ `torchaudio.functional.forced_align`
+// and `merge_tokens`. In JS we run Viterbi over alternating blank/label states
+// (skipping two states is legal only between distinct labels) with Hirschberg
+// midpoint splitting so step tables stay bounded (<= 8 KiB) on long recordings.
+function alignFrames(frames, labels, openEnd = false) {
+    const stateLabel = (state) => (state % 2 ? labels[state >> 1] : BLANK);
     const path = new Int32Array(frames.length);
     trace(0, frames.length, 0, 2 * labels.length, 0, true);
     return path;
@@ -197,11 +251,12 @@ function alignFrames(frames, labels, blank, openEnd = false) {
             // Descend so predecessor ancestors have not yet been overwritten.
             for (let s = states - 1; s >= 0; --s) {
                 const state = low + s;
-                const id = state % 2 ? labels[state >> 1] : blank;
+                const id = stateLabel(state);
                 let step = 0;
                 if (s && previous[s - 1] > previous[s]) step = 1;
-                if (s > 1 && id !== blank && id !== labels[(state >> 1) - 1] && previous[s - 2] > previous[s - step])
+                if (s > 1 && id !== BLANK && id !== labels[(state >> 1) - 1] && previous[s - 2] > previous[s - step]) {
                     step = 2;
+                }
                 current[s] = previous[s - step] + frames[t][id];
                 if (steps) steps[(t - start) * states + s] = step;
                 else if (t === mid - 1) ancestors[s] = s;
@@ -212,8 +267,7 @@ function alignFrames(frames, labels, blank, openEnd = false) {
         }
         let s = states - 1;
         if (chooseEnd && openEnd) {
-            // A suffix of zero-cost frames can finish from any reachable state.
-            // Backtrack directly from the best one instead of materializing that suffix.
+            // Equivalent to Python's trailing zero-cost frames: finish in the highest-scoring reachable state.
             s = 0;
             for (let i = 1; i < states; ++i) if (previous[i] >= previous[s]) s = i;
         } else if (chooseEnd && previous[s - 1] >= previous[s]) {
@@ -222,45 +276,32 @@ function alignFrames(frames, labels, blank, openEnd = false) {
         }
         if (steps) {
             for (let t = end - 1; t >= start; --t) {
-                const state = low + s;
-                path[t] = state % 2 ? labels[state >> 1] : blank;
+                path[t] = stateLabel(low + s);
                 s -= steps[(t - start) * states + s];
             }
             return;
         }
         const split = low + ancestors[s];
         const score = midpointScores[ancestors[s]];
-        // Release score rows before descending. Only the output path and
-        // linear state vectors are needed outside the bounded step tables.
+        // Release score rows before descending into the two sub-rectangles.
         previous = current = midpointScores = ancestors = null;
         trace(start, mid, low, split, initialScore, false);
         trace(mid, end, split, low + s, score, false);
     }
 }
 
-function spansFromPath(path, end, blank) {
+function spansFromPath(path, end) {
     const spans = [];
     for (let i = 0; i < end; ) {
         const start = i++;
         while (i < end && path[i] === path[start]) ++i;
-        if (path[start] !== blank) spans.push([start, i]);
+        if (path[start] !== BLANK) spans.push([start, i]);
     }
     return spans;
 }
 
-// Single-row and cross-chunk alignment: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L547-L673
-function alignChunks(chunks, labels, blank) {
-    if (chunks.length === 1) {
-        let frames = chunks[0];
-        const required = minFrames(labels);
-        const split = frames.length < required ? 2 : 1;
-        if (frames.length * split < required) return [];
-        if (split === 2) frames = frames.flatMap((frame) => [frame, frame]);
-        return spansFromPath(alignFrames(frames, labels, blank), frames.length, blank).map(([s, e]) => [
-            s / split,
-            e / split,
-        ]);
-    }
+// Cross-chunk label alignment: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L612-L672
+function alignAcrossChunks(chunks, labels) {
     const spans = [];
     let first = 0;
     let offset = 0;
@@ -268,7 +309,7 @@ function alignChunks(chunks, labels, blank) {
     // straddling the cut must be aligned again with the following chunk.
     for (let cut = 1; cut <= chunks.length && spans.length < labels.length; ++cut) {
         // Two unsuccessful cuts: solve the remaining suffix once instead of
-        // retrying successively larger prefixes. trace bounds its workspace.
+        // retrying successively larger prefixes. alignFrames bounds its workspace.
         if (cut - first > 2) cut = chunks.length;
         const last = Math.min(cut + 2, chunks.length);
         const frames = chunks.slice(first, last).flat();
@@ -281,31 +322,87 @@ function alignChunks(chunks, labels, blank) {
             ++stop;
         }
         const targets = labels.slice(spans.length, stop);
-        const path = alignFrames(frames, targets, blank, last < chunks.length || stop < labels.length);
+        const path = alignFrames(frames, targets, last < chunks.length || stop < labels.length);
         const end = chunks.slice(first, cut).reduce((sum, chunk) => sum + chunk.length, 0);
-        if (cut < chunks.length && (path[end - 1] !== blank || path[end] !== blank)) continue;
-        for (const [s, e] of spansFromPath(path, end, blank)) spans.push([offset + s, offset + e]);
+        if (cut < chunks.length && (path[end - 1] !== BLANK || path[end] !== BLANK)) continue;
+        for (const [s, e] of spansFromPath(path, end)) spans.push([offset + s, offset + e]);
         offset += end;
         first = cut;
     }
     return spans;
 }
 
+// Single-chunk and cross-chunk CTC alignment mapped directly onto spectrogram frames:
+// https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L547-L689
+function alignLabels(rows, labels, stride) {
+    if (!rows.length) return [];
+    if (rows.length === 1) {
+        const [{ frames: rawFrames, boundary }] = rows;
+        const chunkEnd = boundary.length / 2;
+        const required = minFrames(labels);
+        const split = rawFrames.length < required ? 2 : 1;
+        if (rawFrames.length * split < required) return [];
+        const frames = split === 2 ? rawFrames.flatMap((frame) => [frame, frame]) : rawFrames;
+        const step = stride / split;
+        return spansFromPath(alignFrames(frames, labels), frames.length).map(([s, e]) => [
+            Math.min(chunkEnd, s * step),
+            Math.min(chunkEnd, e * step),
+        ]);
+    }
+
+    const ctcSpans = alignAcrossChunks(
+        rows.map((row) => row.frames),
+        labels,
+    );
+    const starts = [];
+    const ends = [];
+    let offset = 0;
+    for (const row of rows) {
+        const chunkEnd = offset + row.boundary.length / 2;
+        for (let t = 0; t < row.frames.length; ++t) {
+            starts.push(Math.min(chunkEnd, offset + t * stride));
+            ends.push(Math.min(chunkEnd, offset + (t + 1) * stride));
+        }
+        offset = chunkEnd;
+    }
+    return ctcSpans.map(([s, e]) => [starts[s], ends[e - 1]]);
+}
+
+function concatBoundaries(rows) {
+    if (rows.length === 1) return rows[0].boundary;
+    const merged = new Float32Array(rows.reduce((sum, row) => sum + row.boundary.length, 0));
+    let offset = 0;
+    for (const { boundary } of rows) {
+        merged.set(boundary, offset);
+        offset += boundary.length;
+    }
+    return merged;
+}
+
+function logSigmoid(x) {
+    return Math.min(x, 0) - Math.log1p(Math.exp(-Math.abs(x)));
+}
+
 // Boundary-head refinement: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L47-L106
 // Choose all boundaries jointly: ends must follow starts by at least the
 // configured duration, and the following word cannot start before that end.
 function refine(anchors, boundary, config) {
-    const window = config.word_boundary_window_frames;
+    const {
+        word_boundary_window_frames: window,
+        word_boundary_min_duration_frames: minDuration,
+        word_boundary_penalty: penalty,
+    } = config;
     const length = boundary.length / 2;
     let previous;
     let previousLow;
     const back = [];
     for (const [i, anchor] of anchors.entries()) {
+        const isEnd = i % 2;
         const low = Math.max(0, Math.floor(anchor - window));
         const high = Math.min(length, Math.ceil(anchor + window));
         const scores = new Float64Array(high - low + 1);
         const parents = new Int32Array(scores.length);
-        const gap = i % 2 ? config.word_boundary_min_duration_frames : 0;
+        const gap = isEnd ? minDuration : 0;
         let best = previous ? -Infinity : 0;
         let parent = -1;
         let candidate = previousLow;
@@ -318,9 +415,8 @@ function refine(anchors, boundary, config) {
                 }
                 ++candidate;
             }
-            const x = boundary[2 * Math.min(p, length - 1) + (i % 2)];
-            const logSigmoid = Math.min(x, 0) - Math.log1p(Math.exp(-Math.abs(x)));
-            scores[p - low] = best + logSigmoid - config.word_boundary_penalty * Math.abs(p - anchor);
+            const logit = boundary[2 * Math.min(p, length - 1) + isEnd];
+            scores[p - low] = best + logSigmoid(logit) - penalty * Math.abs(p - anchor);
             parents[p - low] = parent;
         }
         if (scores.every((x) => x === -Infinity)) return null;
@@ -329,7 +425,7 @@ function refine(anchors, boundary, config) {
         back.push({ low, parents });
     }
     let position = previousLow + max(previous)[1];
-    const result = [];
+    const result = new Array(back.length);
     for (let i = back.length - 1; i >= 0; --i) {
         result[i] = position;
         position = back[i].parents[position - back[i].low];
@@ -344,68 +440,40 @@ function refine(anchors, boundary, config) {
 // Word times and CTC fallback: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L706-L759
 /** @returns {WordAlignment} */
 function timeWords({ words, labels }, rows, config, secondsPerFrame, refineBoundaries) {
-    const timedWords = [];
     if (!labels.length) return { chunks: [] };
-    const spans = alignChunks(
-        rows.map((row) => row.frames),
-        labels,
-        0,
-    );
-    // Spectrogram spans: https://github.com/huggingface/transformers/blob/228fb4590c2bb124b01671631881fe1e2b120884/src/transformers/models/cohere_asr_v2/processing_cohere_asr_v2.py#L674-L706
-    const starts = [];
-    const ends = [];
-    let length = 0;
-    const stride = config.subsampling_factor;
-    for (const row of rows) {
-        const end = length + row.boundary.length / 2;
-        for (let t = 0; t < row.frames.length; ++t) {
-            starts.push(length + t * stride);
-            ends.push(Math.min(end, length + (t + 1) * stride));
-        }
-        length = end;
-    }
+    const spans = alignLabels(rows, labels, config.subsampling_factor);
+
+    const timedWords = [];
     const anchors = [];
     const unaligned = [];
     let index = 0;
-    for (const { text, labels } of words) {
-        if (!labels.length) continue;
+    for (const { text, labels: wordLabels } of words) {
+        if (!wordLabels.length) continue;
         const first = spans[index];
-        index += labels.length;
-        const last = spans[index - 1];
+        const last = spans[index + wordLabels.length - 1];
+        index += wordLabels.length;
         if (!last) {
             unaligned.push({ text, index: timedWords.length + unaligned.length });
             continue;
         }
-        const [s] = first;
-        const e = last[1];
-        anchors.push(
-            Math.min(ends[Math.floor(s)], starts[Math.floor(s)] + (s % 1) * stride),
-            Math.min(ends[Math.ceil(e) - 1], starts[Math.ceil(e) - 1] + (e % 1 || 1) * stride),
-        );
+        anchors.push(first[0], last[1]);
         timedWords.push(text);
     }
+
     let positions = anchors;
     const errors = [];
     if (unaligned.length) errors.push(`Could not align ${unaligned.length} words to the audio.`);
     if (refineBoundaries && anchors.length) {
-        const boundary = new Float32Array(length * 2);
-        let offset = 0;
-        for (const row of rows) {
-            const data = row.boundary;
-            boundary.set(data, offset);
-            offset += data.length;
-        }
-        const refined = refine(anchors, boundary, config);
+        const refined = refine(anchors, concatBoundaries(rows), config);
         if (refined) positions = refined;
         else errors.push('Infeasible word boundary placement; using CTC times.');
     }
-    /** @type {WordAlignment['chunks']} */
-    const chunks = timedWords.map((text, i) => ({
-        text,
-        timestamp: [positions[2 * i] * secondsPerFrame, positions[2 * i + 1] * secondsPerFrame],
-    }));
+
     return {
-        chunks,
+        chunks: timedWords.map((text, i) => ({
+            text,
+            timestamp: [positions[2 * i] * secondsPerFrame, positions[2 * i + 1] * secondsPerFrame],
+        })),
         ...(unaligned.length && { unaligned_words: unaligned }),
         ...(errors.length && { alignment_error: errors.join(' ') }),
     };
