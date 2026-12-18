@@ -105,9 +105,12 @@ export class CrossOriginStorage {
     /**
      * @param {Object} [options]
      * @param {(input: string | URL, init?: any) => Promise<any>} [options.fetch] Fetch implementation used for file listing lookups. Defaults to `env.fetch`.
+     * @param {boolean} [options.allowRemote=true] Whether file listings may be looked up on the Hub. When `false`
+     * (`local_files_only` or `env.allowRemoteModels=false`), only stored listings are used.
      */
     constructor(options = {}) {
         this.fetch = options.fetch ?? env.fetch;
+        this.allowRemote = options.allowRemote ?? true;
     }
 
     /**
@@ -276,7 +279,8 @@ export class CrossOriginStorage {
      * computed when it is first downloaded, and persisted to `HASH_CACHE_NAME` under its URL at
      * the listed commit, since a branch can change while a commit's files never do.
      *
-     * Any other URL keeps its computed hash under the URL itself.
+     * Any other URL keeps its computed hash under the URL itself, as does a Hugging Face file when
+     * `match` finds no listing.
      *
      * @param {string} url The resource URL to resolve a hash for.
      * @param {boolean} [fresh=false] Whether to wait for this page's lookup of the listing.
@@ -289,14 +293,20 @@ export class CrossOriginStorage {
         const file = parseHubFile(url);
         if (file) {
             const listing = await this._getListing(file, fresh);
-            const hash = listing && Object.hasOwn(listing.files, file.path) ? listing.files[file.path] : undefined;
-            if (hash) {
-                return { hash, key: null };
-            }
-            key = hash === null ? file.at(listing.commit) : null;
-            if (!key) {
+            if (listing) {
+                const hash = Object.hasOwn(listing.files, file.path) ? listing.files[file.path] : undefined;
+                if (hash) {
+                    return { hash, key: null };
+                }
+                key = hash === null ? file.at(listing.commit) : null;
+                if (!key) {
+                    return { hash: null, key: null };
+                }
+            } else if (fresh) {
                 return { hash: null, key: null };
             }
+            // Without a listing (offline, or remote access disabled), read the hash that versions before
+            // listings stored under the URL itself, so that files cached by them keep loading offline.
         }
         try {
             const hashCache = await this._getHashCache();
@@ -314,7 +324,7 @@ export class CrossOriginStorage {
      * never blocks on the network and works offline. Unless the revision is a commit, the listing
      * is looked up again in the background, at most once per page, so that a change on the branch
      * reaches the next load. Only when no listing is stored does `match` wait for the lookup, up to
-     * `LISTING_TIMEOUT_MS`.
+     * `LISTING_TIMEOUT_MS`. Without remote access, only a stored listing is used.
      *
      * @param {HubFile} file
      * @param {boolean} [fresh=false] Whether to wait for this page's lookup even if a listing is stored.
@@ -322,6 +332,10 @@ export class CrossOriginStorage {
      */
     _getListing = async (file, fresh = false) => {
         let entry = CrossOriginStorage.#listings.get(file.listing);
+        if (!this.allowRemote) {
+            // Leave the page's lookup to a load that may reach the Hub.
+            return (await entry?.stored) ?? this._readListing(file.listing);
+        }
         if (!entry) {
             const stored = this._readListing(file.listing);
             // A commit's files never change, so its stored listing needs no lookup.

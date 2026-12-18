@@ -191,6 +191,58 @@ describe("Session-scoped resource loading", () => {
         expect(storage.has(hashCache.get(pinnedUrl))).toBe(true);
         await expect((await cache.match(url)).text()).resolves.toBe("{}");
       });
+
+      it("should read a hash stored under the URL by earlier versions when no listing is available", async () => {
+        const url = fileUrl("upgraded", "main", "model.onnx");
+        hashCache.set(url, OLD_HASH);
+        storage.set(OLD_HASH, new Blob(["cached"]));
+        const fetch = jest.fn(async () => Promise.reject(new TypeError("Failed to fetch")));
+        const cache = new CrossOriginStorage({ fetch });
+
+        await expect((await cache.match(url)).text()).resolves.toBe("cached");
+        await cache.put(url, new Response("new"));
+
+        expect(hashCache.get(url)).toBe(OLD_HASH);
+        expect(storage.size).toBe(1);
+      });
+
+      it("should not look up listings when remote access is disabled", async () => {
+        const stored = fileUrl("local-only", "main", "model.onnx");
+        const legacy = fileUrl("local-only-legacy", "main", "model.onnx");
+        storeListing("local-only", "main", OLD_COMMIT, { "model.onnx": OLD_HASH });
+        hashCache.set(legacy, NEW_HASH);
+        storage.set(OLD_HASH, new Blob(["listed"]));
+        storage.set(NEW_HASH, new Blob(["legacy"]));
+        const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "model.onnx", lfs: { sha256: NEW_HASH } }]));
+        const cache = new CrossOriginStorage({ fetch, allowRemote: false });
+
+        await expect((await cache.match(stored)).text()).resolves.toBe("listed");
+        await expect((await cache.match(legacy)).text()).resolves.toBe("legacy");
+        expect(fetch).not.toHaveBeenCalled();
+
+        // A later load that may reach the Hub still looks the listing up.
+        await new CrossOriginStorage({ fetch }).put(stored, new Response("new"));
+        expect(fetch).toHaveBeenCalledWith(listingUrl("local-only", "main"), expect.anything());
+      });
+
+      it.each([
+        ["local_files_only", { local_files_only: true }],
+        ["env.allowRemoteModels=false", { env: { allowRemoteModels: false } }],
+      ])("should disable listing lookups with %s", async (_, options) => {
+        const saved = { ...env };
+        Object.assign(env, { experimental_useCrossOriginStorage: true, useCustomCache: false, useBrowserCache: false, useFSCache: false });
+        try {
+          const online = await new AssetLoadingContext().getCache();
+          const offline = await new AssetLoadingContext(options).getCache();
+
+          expect(online.allowRemote).toBe(true);
+          expect(offline.allowRemote).toBe(false);
+        } finally {
+          for (const name of ["experimental_useCrossOriginStorage", "useCustomCache", "useBrowserCache", "useFSCache"]) {
+            env[name] = saved[name];
+          }
+        }
+      });
     });
   });
 
