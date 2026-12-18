@@ -22,13 +22,14 @@ const makeHashDescriptor = (value) => ({ algorithm: HASH_ALGORITHM, value });
  */
 const LISTING_TIMEOUT_MS = 4000;
 
-const COMMIT_PATTERN = /^[0-9a-f]{40}$/i;
+/** A Git object ID: a commit hash or a blob ID. */
+const GIT_ID_PATTERN = /^[0-9a-f]{40}$/i;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 
 /**
  * @typedef {Object} RepoListing
- * @property {string} commit The commit the revision pointed to.
- * @property {Record<string, string|null>} files For each file path, the SHA-256 of a file in Git LFS, or `null` for a file in Git.
+ * @property {Record<string, string>} hashes The SHA-256 of each file in Git LFS, by path.
+ * @property {Record<string, string>} blobs The Git blob ID of each other file, by path.
  */
 
 /**
@@ -36,7 +37,7 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
  * @property {string} listing URL of the revision's file listing, which is also its key in `HASH_CACHE_NAME`.
  * @property {boolean} pinned Whether the revision is a commit hash, whose listing never changes.
  * @property {string} path The file's path in the repo.
- * @property {(commit: string) => string} at Returns the file's URL at the given commit.
+ * @property {(blobId: string) => string} blobKey Returns the `HASH_CACHE_NAME` key for the hash of a Git blob.
  */
 
 /**
@@ -55,9 +56,9 @@ const parseHubFile = (url) => {
         const [, repo, revision, path] = match;
         return {
             listing: `${origin}/api/models/${repo}/revision/${revision}?blobs=true`,
-            pinned: COMMIT_PATTERN.test(decodeURIComponent(revision)),
+            pinned: GIT_ID_PATTERN.test(decodeURIComponent(revision)),
             path: path.split('/').map(decodeURIComponent).join('/'),
-            at: (commit) => `${origin}/${repo}/resolve/${commit}/${path}`,
+            blobKey: (blobId) => `${origin}/git-blobs/${blobId}`,
         };
     } catch {
         return null;
@@ -71,17 +72,26 @@ const parseHubFile = (url) => {
  * @returns {RepoListing|null}
  */
 const validateListing = (value) => {
-    const { commit, files } = value ?? {};
-    if (typeof commit !== 'string' || !COMMIT_PATTERN.test(commit) || !files || typeof files !== 'object') {
-        return null;
-    }
-    for (const hash of Object.values(files)) {
-        if (hash !== null && (typeof hash !== 'string' || !SHA256_PATTERN.test(hash))) {
+    const { hashes, blobs } = value ?? {};
+    for (const [map, pattern] of [
+        [hashes, SHA256_PATTERN],
+        [blobs, GIT_ID_PATTERN],
+    ]) {
+        if (!map || typeof map !== 'object' || !Object.values(map).every((id) => pattern.test(id))) {
             return null;
         }
     }
-    return { commit, files };
+    return { hashes, blobs };
 };
+
+/**
+ * Returns `map[key]` if `map` has that own property, else `undefined`.
+ *
+ * @param {Record<string, string>} map
+ * @param {string} key
+ * @returns {string|undefined}
+ */
+const getOwn = (map, key) => (Object.hasOwn(map, key) ? map[key] : undefined);
 
 /**
  * A cache implementation backed by the experimental `navigator.crossOriginStorage` API,
@@ -276,8 +286,9 @@ export class CrossOriginStorage {
      *
      * For a Hugging Face file URL, the hash of a file in Git LFS comes from the file listing of
      * its repo revision (see `_getListing`). A file in Git has no hash in the listing: its hash is
-     * computed when it is first downloaded, and persisted to `HASH_CACHE_NAME` under its URL at
-     * the listed commit, since a branch can change while a commit's files never do.
+     * computed when it is first downloaded, and persisted to `HASH_CACHE_NAME` under its Git blob
+     * ID from the listing. The blob ID follows from the file's contents, so the hash stays valid
+     * for an unchanged file when its branch moves, and a changed file gets a new key.
      *
      * Any other URL keeps its computed hash under the URL itself, as does a Hugging Face file when
      * `match` finds no listing.
@@ -294,14 +305,15 @@ export class CrossOriginStorage {
         if (file) {
             const listing = await this._getListing(file, fresh);
             if (listing) {
-                const hash = Object.hasOwn(listing.files, file.path) ? listing.files[file.path] : undefined;
+                const hash = getOwn(listing.hashes, file.path);
                 if (hash) {
                     return { hash, key: null };
                 }
-                key = hash === null ? file.at(listing.commit) : null;
-                if (!key) {
+                const blobId = getOwn(listing.blobs, file.path);
+                if (!blobId) {
                     return { hash: null, key: null };
                 }
+                key = file.blobKey(blobId);
             } else if (fresh) {
                 return { hash: null, key: null };
             }
@@ -344,7 +356,7 @@ export class CrossOriginStorage {
             CrossOriginStorage.#listings.set(file.listing, entry);
         }
         // For a branch, `fresh` ignores the stored listing even when the lookup fails: it may predate
-        // a change, and a hash computed from a new download must not be filed under its old commit.
+        // a change, and a new download must not be stored under the file's old hash or blob ID.
         return (!fresh && (await entry.stored)) || entry.current;
     };
 
@@ -365,8 +377,9 @@ export class CrossOriginStorage {
     };
 
     /**
-     * Fetches a listing from the Hub's revision API, which returns the commit (`sha`) and the
-     * SHA-256 of each file in Git LFS (`siblings[].lfs.sha256`), and stores it in `HASH_CACHE_NAME`.
+     * Fetches a listing from the Hub's revision API, which returns the SHA-256 of each file in Git LFS
+     * (`siblings[].lfs.sha256`) and the Git blob ID of every file (`siblings[].blobId`), and stores it
+     * in `HASH_CACHE_NAME`.
      *
      * @see https://huggingface.co/docs/hub/en/api#get-apimodelsrepoidrevisionrevision
      * @param {string} listingUrl
@@ -378,15 +391,20 @@ export class CrossOriginStorage {
             if (!response.ok) {
                 return null;
             }
-            const { sha, siblings } = await response.json();
-            /** @type {Record<string, string|null>} */
-            const files = {};
-            for (const { rfilename, lfs } of Array.isArray(siblings) ? siblings : []) {
-                if (typeof rfilename === 'string') {
-                    files[rfilename] = lfs?.sha256 ?? null;
+            const { siblings } = await response.json();
+            /** @type {RepoListing} */
+            const parsed = { hashes: {}, blobs: {} };
+            for (const { rfilename, blobId, lfs } of Array.isArray(siblings) ? siblings : []) {
+                if (typeof rfilename !== 'string') {
+                    continue;
+                }
+                if (lfs?.sha256 !== undefined) {
+                    parsed.hashes[rfilename] = lfs.sha256;
+                } else if (blobId !== undefined) {
+                    parsed.blobs[rfilename] = blobId;
                 }
             }
-            const listing = validateListing({ commit: sha, files });
+            const listing = validateListing(parsed);
             if (listing) {
                 try {
                     const hashCache = await this._getHashCache();

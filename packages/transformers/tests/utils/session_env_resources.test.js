@@ -75,6 +75,8 @@ describe("Session-scoped resource loading", () => {
       const NEW_COMMIT = "b".repeat(40);
       const OLD_HASH = "1".repeat(64);
       const NEW_HASH = "2".repeat(64);
+      const BLOB_ID = "c".repeat(40);
+      const BLOB_KEY = `https://huggingface.co/git-blobs/${BLOB_ID}`;
       const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 
       /** @type {Map<string, string>} */
@@ -88,7 +90,12 @@ describe("Session-scoped resource loading", () => {
       const fileUrl = (repo, revision, path) => `https://huggingface.co/org/${repo}/resolve/${revision}/${path}`;
       const listingUrl = (repo, revision) => `https://huggingface.co/api/models/org/${repo}/revision/${revision}?blobs=true`;
       const listingResponse = (sha, siblings) => new Response(JSON.stringify({ sha, siblings }));
-      const storeListing = (repo, revision, commit, files) => hashCache.set(listingUrl(repo, revision), JSON.stringify({ commit, files }));
+      const storeListing = (repo, revision, hashes, blobs = {}) => hashCache.set(listingUrl(repo, revision), JSON.stringify({ hashes, blobs }));
+      const waitFor = async (condition) => {
+        for (let i = 0; i < 100 && !condition(); ++i) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      };
 
       beforeEach(() => {
         hashCache = new Map();
@@ -125,7 +132,7 @@ describe("Session-scoped resource loading", () => {
       });
 
       it("should use a stored listing without waiting and look it up again once per page", async () => {
-        storeListing("stored", "main", OLD_COMMIT, { "model.onnx": OLD_HASH });
+        storeListing("stored", "main", { "model.onnx": OLD_HASH });
         storage.set(OLD_HASH, new Blob(["old"]));
         // A lookup that never settles: matching must not wait for it.
         const fetch = jest.fn(() => new Promise(() => {}));
@@ -140,7 +147,7 @@ describe("Session-scoped resource loading", () => {
       });
 
       it("should store a file overwritten on its branch under its new hash", async () => {
-        storeListing("overwritten", "main", OLD_COMMIT, { "model.onnx": OLD_HASH });
+        storeListing("overwritten", "main", { "model.onnx": OLD_HASH });
         const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "model.onnx", lfs: { sha256: NEW_HASH } }]));
         const cache = new CrossOriginStorage({ fetch });
         const url = fileUrl("overwritten", "main", "model.onnx");
@@ -150,7 +157,7 @@ describe("Session-scoped resource loading", () => {
 
         expect(storage.has(OLD_HASH)).toBe(false);
         await expect(storage.get(NEW_HASH).text()).resolves.toBe("new");
-        expect(JSON.parse(hashCache.get(listingUrl("overwritten", "main")))).toEqual({ commit: NEW_COMMIT, files: { "model.onnx": NEW_HASH } });
+        expect(JSON.parse(hashCache.get(listingUrl("overwritten", "main")))).toEqual({ hashes: { "model.onnx": NEW_HASH }, blobs: {} });
       });
 
       it("should load without cross-origin storage when no listing is stored and the lookup fails", async () => {
@@ -166,7 +173,7 @@ describe("Session-scoped resource loading", () => {
       });
 
       it("should not look up a stored listing of a commit again", async () => {
-        storeListing("pinned", OLD_COMMIT, OLD_COMMIT, { "model.onnx": OLD_HASH });
+        storeListing("pinned", OLD_COMMIT, { "model.onnx": OLD_HASH });
         storage.set(OLD_HASH, new Blob(["pinned"]));
         const fetch = jest.fn();
 
@@ -176,20 +183,53 @@ describe("Session-scoped resource loading", () => {
         expect(fetch).not.toHaveBeenCalled();
       });
 
-      it("should key the computed hash of a file in Git by its commit", async () => {
-        const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "config.json" }]));
+      it("should key the computed hash of a file in Git by its blob ID", async () => {
+        const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "config.json", blobId: BLOB_ID }]));
         const cache = new CrossOriginStorage({ fetch });
         const url = fileUrl("git", "main", "config.json");
-        const pinnedUrl = fileUrl("git", NEW_COMMIT, "config.json");
 
         await cache.put(url, new Response("{}"));
-        for (let i = 0; i < 100 && !hashCache.has(pinnedUrl); ++i) {
-          await new Promise((resolve) => setTimeout(resolve, 1));
-        }
+        await waitFor(() => hashCache.has(BLOB_KEY));
 
         expect(hashCache.has(url)).toBe(false);
-        expect(storage.has(hashCache.get(pinnedUrl))).toBe(true);
+        expect(storage.has(hashCache.get(BLOB_KEY))).toBe(true);
         await expect((await cache.match(url)).text()).resolves.toBe("{}");
+      });
+
+      it("should keep an unchanged file in Git readable offline after its branch moves", async () => {
+        // Each visit is a new page: a fresh module, with no listing looked up yet.
+        const visit = async (options) => {
+          let module;
+          await jest.isolateModulesAsync(async () => {
+            module = await import("../../src/utils/cache/CrossOriginStorageCache.js");
+          });
+          return new module.CrossOriginStorage(options);
+        };
+        const listingAt = (sha, modelHash) => async () =>
+          listingResponse(sha, [
+            { rfilename: "config.json", blobId: BLOB_ID },
+            { rfilename: "model.onnx", blobId: "d".repeat(40), lfs: { sha256: modelHash } },
+          ]);
+        const url = fileUrl("moved", "main", "config.json");
+
+        // Visit 1: `main` is at commit A, and config.json is downloaded.
+        const first = await visit({ fetch: jest.fn(listingAt(OLD_COMMIT, OLD_HASH)) });
+        await expect(first.match(url)).resolves.toBeUndefined();
+        await first.put(url, new Response("{}"));
+        await waitFor(() => hashCache.has(BLOB_KEY));
+
+        // Visit 2: `main` moved to commit B, which changed model.onnx but not config.json.
+        // The stored listing serves config.json, and the listing is refreshed to B.
+        const second = await visit({ fetch: jest.fn(listingAt(NEW_COMMIT, NEW_HASH)) });
+        await expect((await second.match(url)).text()).resolves.toBe("{}");
+        await waitFor(() => hashCache.get(listingUrl("moved", "main")).includes(NEW_HASH));
+        expect(hashCache.get(listingUrl("moved", "main"))).toContain(NEW_HASH);
+
+        // Visit 3: offline, with `local_files_only`.
+        const fetch = jest.fn();
+        const third = await visit({ fetch, allowRemote: false });
+        await expect((await third.match(url)).text()).resolves.toBe("{}");
+        expect(fetch).not.toHaveBeenCalled();
       });
 
       it("should read a hash stored under the URL by earlier versions when no listing is available", async () => {
@@ -209,7 +249,7 @@ describe("Session-scoped resource loading", () => {
       it("should not look up listings when remote access is disabled", async () => {
         const stored = fileUrl("local-only", "main", "model.onnx");
         const legacy = fileUrl("local-only-legacy", "main", "model.onnx");
-        storeListing("local-only", "main", OLD_COMMIT, { "model.onnx": OLD_HASH });
+        storeListing("local-only", "main", { "model.onnx": OLD_HASH });
         hashCache.set(legacy, NEW_HASH);
         storage.set(OLD_HASH, new Blob(["listed"]));
         storage.set(NEW_HASH, new Blob(["legacy"]));
