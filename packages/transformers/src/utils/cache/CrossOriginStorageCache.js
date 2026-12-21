@@ -104,8 +104,8 @@ const getOwn = (map, key) => (Object.hasOwn(map, key) ? map[key] : undefined);
 export class CrossOriginStorage {
     /**
      * Per listing URL: the listing an earlier visit stored, and this page's lookup. Shared by all
-     * instances, so that each listing is looked up at most once per page.
-     * @type {Map<string, { stored: Promise<RepoListing|null>, current: Promise<RepoListing|null> }>}
+     * instances. Only a failed lookup can be retried, once per distinct fetch implementation.
+     * @type {Map<string, { stored: Promise<RepoListing|null>, current: Promise<RepoListing|null>, attempted: WeakSet<Function>, failed: boolean }>}
      */
     static #listings = new Map();
 
@@ -393,7 +393,7 @@ export class CrossOriginStorage {
      *
      * A listing an earlier visit stored in `HASH_CACHE_NAME` is used without waiting, so loading
      * never blocks on the network and works offline. Unless the revision is a commit, the listing
-     * is looked up again in the background, at most once per page, so that a change on the branch
+     * is looked up again in the background, so that a change on the branch
      * reaches the next load. Only when no listing is stored does `match` wait for the lookup, up to
      * `LISTING_TIMEOUT_MS`. Without remote access, only a stored listing is used.
      *
@@ -407,12 +407,18 @@ export class CrossOriginStorage {
             // Leave the page's lookup to a load that may reach the Hub.
             return (await entry?.stored) ?? this._readListing(file.listing);
         }
-        if (!entry) {
-            const stored = this._readListing(file.listing);
+        if (!entry || (entry.failed && !entry.attempted.has(this.fetch))) {
+            const stored = entry?.stored ?? this._readListing(file.listing);
+            const attempted = entry?.attempted ?? new WeakSet();
+            attempted.add(this.fetch);
             // A commit's files never change, so its stored listing needs no lookup.
             const current = stored.then((known) => (known && file.pinned ? known : this._fetchListing(file.listing)));
-            entry = { stored, current };
+            entry = { stored, current, attempted, failed: false };
             CrossOriginStorage.#listings.set(file.listing, entry);
+            // Share in-flight requests. Only allow a retry once this lookup has finished writing metadata.
+            current.then((listing) => {
+                entry.failed = !listing;
+            });
         }
         // For a branch, `fresh` ignores the stored listing even when the lookup fails: it may predate
         // a change, and a new download must not be stored under the file's old hash or blob ID.

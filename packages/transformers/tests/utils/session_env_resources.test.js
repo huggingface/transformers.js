@@ -383,6 +383,45 @@ describe("Session-scoped resource loading", () => {
           expect(fetch).not.toHaveBeenCalled();
         });
 
+        it("retries a failed listing with another session fetch and reads the weights from COS", async () => {
+          const repo = "org/retry-session";
+          const file = "model.onnx";
+          const listing = listingUrl("retry-session", "main");
+          const failed = jest.fn(async () => { throw new TypeError("offline"); });
+          const load = (fetch) => getModelFile(repo, file, true, { env: { fetch, allowLocalModels: false } });
+          storage.set(NEW_HASH, new Blob(["weights"]));
+          await expect(load(failed)).rejects.toThrow("offline");
+          expect(failed.mock.calls.map(([url]) => url)).toEqual([listing, fileUrl("retry-session", "main", file)]);
+
+          const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: file, lfs: { sha256: NEW_HASH } }]));
+          expect(new TextDecoder().decode(await load(fetch))).toBe("weights");
+          expect(fetch.mock.calls.map(([url]) => url)).toEqual([listing]);
+        });
+
+        it("shares listing attempts across files and only retries with a new remote fetch", async () => {
+          const first = fileUrl("shared-retry", "main", "one.onnx");
+          const second = fileUrl("shared-retry", "main", "two.onnx");
+          const failed = jest.fn(async () => new Response(null, { status: 503 }));
+          const matchBoth = (fetch) => Promise.all([first, second].map((url) => new CrossOriginStorage({ fetch }).match(url)));
+          await matchBoth(failed);
+          await matchBoth(failed);
+          expect(failed).toHaveBeenCalledTimes(1);
+
+          const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [
+            { rfilename: "one.onnx", lfs: { sha256: NEW_HASH } },
+            { rfilename: "two.onnx", lfs: { sha256: NEW_HASH } },
+          ]));
+          storage.set(NEW_HASH, new Blob(["weights"]));
+          await expect(new CrossOriginStorage({ fetch, allowRemote: false }).match(first)).resolves.toBeUndefined();
+          expect(fetch).not.toHaveBeenCalled();
+          const hits = await matchBoth(fetch);
+          expect(await Promise.all(hits.map((hit) => hit.text()))).toEqual(["weights", "weights"]);
+          expect(fetch).toHaveBeenCalledTimes(1);
+          const other = jest.fn();
+          await expect((await new CrossOriginStorage({ fetch: other }).match(first)).text()).resolves.toBe("weights");
+          expect(other).not.toHaveBeenCalled();
+        });
+
         it("removes a distinct obsolete mapping even when it points to the same bytes", async () => {
           const fetch = jest.fn();
           const context = new AssetLoadingContext({ env: { fetch } });
