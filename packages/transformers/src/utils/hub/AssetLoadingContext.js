@@ -88,12 +88,13 @@ export class AssetLoadingContext {
      * @param {URL|string} urlOrPath
      */
     isHubURL(urlOrPath) {
-        return (
-            isValidUrl(urlOrPath, ['https:'], ['huggingface.co', 'hf.co']) ||
-            (this.tokenOrigin !== null &&
-                isValidUrl(urlOrPath, ['http:', 'https:']) &&
-                new URL(urlOrPath).origin === this.tokenOrigin)
-        );
+        try {
+            const { protocol, origin } = new URL(urlOrPath);
+            if (protocol !== 'https:' && protocol !== 'http:') return false;
+            return origin === 'https://huggingface.co' || origin === 'https://hf.co' || origin === this.tokenOrigin;
+        } catch {
+            return false;
+        }
     }
 
     /**
@@ -190,10 +191,10 @@ export class AssetLoadingContext {
     async cleanup(cache, resource, storedKey) {
         if (!cache.delete || !resource.obsoleteCacheKeys.length || !(await tryCache(cache, storedKey))) return;
         for (const key of resource.obsoleteCacheKeys) {
-            // Versioned FileCache keys alias one physical payload. Publication already replaced
-            // that entry; there is no separate obsolete file to remove. Custom caches keep their aliases.
-            if (cache instanceof FileCache && cache.isSameFile(key, storedKey)) continue;
             try {
+                // Versioned FileCache keys alias one physical payload. Publication already replaced
+                // that entry; there is no separate obsolete file to remove. Custom caches keep their aliases.
+                if (cache instanceof FileCache && cache.isSameFile(key, storedKey)) continue;
                 await cache.delete(key);
             } catch {
                 // Cleanup must not turn a successful asset load into a failure.

@@ -104,6 +104,7 @@ export { MODEL_TYPES } from './session_config.js';
  * and is merged in at lookup time by `resolveTypeConfig` to avoid duplication.
  */
 const MODEL_RUNTIME_CONFIG = {
+    [MODEL_TYPES.GradiumPhononTTS]: { can_generate: true },
     [MODEL_TYPES.DecoderOnly]: {
         can_generate: true,
         forward: decoder_forward,
@@ -1432,7 +1433,9 @@ async function generic_text_to_text_forward(
 
         // 2. Possibly, merge text and modality values
         const modality_values = pick(kwargs, modality_input_names);
-        if (Object.keys(modality_values).length > 0) {
+        // A modality input set to `null` counts as absent, like `undefined`
+        // (e.g., Qwen-VL's `pixel_values` once a cache is in use).
+        if (Object.values(modality_values).some((x) => x != null)) {
             if (input_ids.dims[1] !== 1) {
                 const modality_features = await encode_function({
                     // Pass the modality values under its expected key.

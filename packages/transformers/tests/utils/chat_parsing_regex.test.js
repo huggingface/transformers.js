@@ -26,12 +26,18 @@ describe("Python regex translation", () => {
     expect(matches(String.raw`[\W-]+`, "-!")).toMatchObject({ start: 0, end: 2 });
     expect(matches(String.raw`[-\W]+`, "-!")).toMatchObject({ start: 0, end: 2 });
     expect(matches(String.raw`[a-c-e]+`, "abc-e")).toMatchObject({ start: 0, end: 5 });
-    for (const source of [String.raw`[a-\W]`, String.raw`[\W-z]`, String.raw`[a-\d]`, String.raw`[\d-z]`]) {
-      expect(() => compile_pattern(source)).toThrow("bad character range");
-    }
+    expect(matches(String.raw`[a-\W]+`, "a-!b")).toMatchObject({ start: 0, end: 3 });
+    expect(matches(String.raw`[\W-z]+`, "z-!b")).toMatchObject({ start: 0, end: 3 });
+    expect(matches(String.raw`[a-\d]+`, "a-９b")).toMatchObject({ start: 0, end: 3 });
+    expect(matches(String.raw`[\d-z]+`, "z-９b")).toMatchObject({ start: 0, end: 3 });
+    expect(matches(String.raw`[\d-a-c]+`, "2-abcx")).toMatchObject({ start: 0, end: 5 });
+    expect(() => compile_pattern("[z-a]")).toThrow();
   });
 
   it("keeps complement classes as whole atoms in streaming partial matches", () => {
+    const delimiter = compile_pattern(String.raw`<[a-\d]>`);
+    expect(search(delimiter, "<-", 0, true)).toEqual({ start: 0, end: 2, groups: {}, partial: true });
+    expect(search(delimiter, "<->", 0, true)).toEqual({ start: 0, end: 3, groups: {}, partial: false });
     const pattern = compile_pattern(String.raw`<[^\W_]+>[\W_]END`);
     expect(search(pattern, "<é>😀EN", 0, true)).toEqual({ start: 0, end: 7, groups: {}, partial: true });
     expect(search(pattern, "<é>😀END", 0, true)).toEqual({ start: 0, end: 8, groups: {}, partial: false });
