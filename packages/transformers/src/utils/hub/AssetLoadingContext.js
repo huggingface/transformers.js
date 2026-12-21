@@ -1,7 +1,6 @@
 import { apis, ENV_TOKEN_ORIGIN, resolveEnv } from '../../env.js';
 import { getCacheForEnvironment, tryCache } from '../cache.js';
 import { FileCache } from '../cache/FileCache.js';
-import { CrossOriginStorage } from '../cache/CrossOriginStorageCache.js';
 import { FileResponse } from './FileResponse.js';
 import { credentialFingerprint } from './credential_fingerprint.js';
 import { isValidHfModelId, isValidUrl, makePretrainedOptionsKey, pathJoin } from './utils.js';
@@ -200,11 +199,7 @@ export class AssetLoadingContext {
                 // Versioned FileCache keys alias one physical payload. Publication already replaced
                 // that entry; there is no separate obsolete file to remove. Custom caches keep their aliases.
                 if (cache instanceof FileCache && cache.isSameFile(key, storedKey)) continue;
-                if (cache instanceof CrossOriginStorage) {
-                    await cache._deleteObsolete(key, storedKey);
-                } else {
-                    await cache.delete(key);
-                }
+                await cache.delete(key);
             } catch {
                 // Cleanup must not turn a successful asset load into a failure.
             }

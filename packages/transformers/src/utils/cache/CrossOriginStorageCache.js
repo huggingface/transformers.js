@@ -25,6 +25,7 @@ const LISTING_TIMEOUT_MS = 4000;
 /** A Git object ID: a commit hash or a blob ID. */
 const GIT_ID_PATTERN = /^[0-9a-f]{40}$/i;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+const RECORD_PATTERN = /^([0-9a-f]{64})(?: ([0-9a-f]{40}))?$/i;
 
 /**
  * @typedef {Object} RepoListing
@@ -37,7 +38,6 @@ const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
  * @property {string} listing URL of the revision's file listing, which is also its key in `HASH_CACHE_NAME`.
  * @property {boolean} pinned Whether the revision is a commit hash, whose listing never changes.
  * @property {string} path The file's path in the repo.
- * @property {(blobId: string) => string} blobKey Returns the `HASH_CACHE_NAME` key for the hash of a Git blob.
  */
 
 /**
@@ -58,7 +58,6 @@ const parseHubFile = (url) => {
             listing: `${origin}/api/models/${repo}/revision/${revision}?blobs=true`,
             pinned: GIT_ID_PATTERN.test(decodeURIComponent(revision)),
             path: path.split('/').map(decodeURIComponent).join('/'),
-            blobKey: (blobId) => `${origin}/git-blobs/${blobId}`,
         };
     } catch {
         return null;
@@ -77,7 +76,8 @@ const validateListing = (value) => {
         [hashes, SHA256_PATTERN],
         [blobs, GIT_ID_PATTERN],
     ]) {
-        if (!map || typeof map !== 'object' || !Object.values(map).every((id) => pattern.test(id))) {
+        if (!map || typeof map !== 'object' || Array.isArray(map)) return null;
+        if (!Object.values(map).every((id) => typeof id === 'string' && pattern.test(id))) {
             return null;
         }
     }
@@ -151,35 +151,25 @@ export class CrossOriginStorage {
      * @returns {Promise<Response|undefined>} The cached `Response`, or `undefined` if not found.
      */
     match = async (request) => {
-        const { hash, key, blobId } = await this._resolveFile(request);
+        const file = await this._resolveFile(request);
+        if (!file) return undefined;
         try {
-            let hashValue = hash;
-            if (!hashValue) {
-                if (!blobId || !key) {
-                    return undefined;
-                }
-                // Earlier versions stored the hash under the URL, which may now name a different blob.
-                const hashCache = await this._getHashCache();
-                const legacy = await hashCache.match(request);
-                hashValue = await legacy?.text();
-                if (!hashValue || !SHA256_PATTERN.test(hashValue)) {
-                    return undefined;
-                }
-            }
-            const handle = await navigator.crossOriginStorage.getFileHandle(makeHashDescriptor(hashValue));
-            const blob = await handle.getFile();
+            let { hash, blobId } = file;
+            let verify = false;
             if (!hash) {
-                if ((await this._getGitBlobId(blob)) !== blobId.toLowerCase()) {
-                    return undefined;
-                }
-                try {
-                    const hashCache = await this._getHashCache();
-                    await hashCache.put(key, new Response(hashValue));
-                    // Retire the URL only after promotion so delete() cannot resurrect the entry.
-                    await hashCache.delete(request);
-                } catch {
-                    // The verified bytes are usable even if the metadata could not be updated.
-                }
+                const hashCache = await this._getHashCache();
+                const cached = await hashCache.match(request);
+                const record = (await cached?.text())?.toLowerCase().match(RECORD_PATTERN);
+                if (!record || (blobId && record[2] && record[2] !== blobId)) return undefined;
+                hash = record[1];
+                verify = !!blobId && !record[2];
+            }
+            const handle = await navigator.crossOriginStorage.getFileHandle(makeHashDescriptor(hash));
+            const blob = await handle.getFile();
+            if (verify) {
+                // Older URL records have no Git ID. Verify the bytes once before upgrading in place.
+                if ((await this._getGitBlobId(blob)) !== blobId) return undefined;
+                await this._writeRecord(request, hash, blobId);
             }
             return new Response(blob, {
                 headers: {
@@ -202,7 +192,7 @@ export class CrossOriginStorage {
      * in the background: the stream is read to compute the content hash, the file is written
      * into cross-origin storage, and the computed hash is persisted to `HASH_CACHE_NAME`
      * so that future `match` calls can resolve the file without a network round-trip.
-     * Without a key that stays valid for those contents (see `_resolveFile`), nothing is stored.
+     * Hub files require a current listing entry before they can be stored.
      *
      * Implements `CacheInterface.put`.
      *
@@ -211,17 +201,12 @@ export class CrossOriginStorage {
      * @returns {Promise<void>}
      */
     put = async (request, response) => {
-        const { hash: hashValue, key, blobId } = await this._resolveFile(request, true);
-
-        if (hashValue) {
-            // Fast path: hash already known. Consume the body and store directly.
-            const blob = await response.blob();
-            await this._storeBlobInCOS(blob, hashValue);
-        } else if (key) {
-            // Slow path: hash unknown. Process in the background so put() returns promptly.
-            // The caller already holds a reference to the original response; we receive it
-            // here only to buffer and hash its body.
-            this._processAndStore(key, response.body, blobId);
+        const file = await this._resolveFile(request, true);
+        if (!file) return;
+        if (file.hash) {
+            await this._storeBlobInCOS(await response.blob(), file.hash);
+        } else {
+            this._processAndStore(request, response, file.blobId);
         }
     };
 
@@ -243,7 +228,7 @@ export class CrossOriginStorage {
     };
 
     /**
-     * Background task for non-LFS resources: consumes `stream`, computes the SHA-256 hash
+     * Background task for non-LFS resources: consumes `response`, computes the SHA-256 hash
      * of the resulting blob, stores it in cross-origin storage, and persists the computed
      * hash to `HASH_CACHE_NAME` keyed by `request` so future `match` calls can resolve the
      * file without a network round-trip.
@@ -255,44 +240,42 @@ export class CrossOriginStorage {
      * branch can move between the listing lookup and the download, and a hash must never be filed
      * under the blob ID of different contents.
      *
-     * @param {string} request The hash-cache key from `_resolveFile`.
-     * @param {ReadableStream} stream The response body stream to consume.
+     * @param {string} request The exact cache URL.
+     * @param {Response} response The response to consume.
      * @param {string} [blobId] The Git blob ID the listing gives for the file.
      * @returns {Promise<void>}
      */
-    _processAndStore = async (request, stream, blobId) => {
+    _processAndStore = async (request, response, blobId) => {
         try {
-            const chunks = [];
-            for await (const chunk of stream) {
-                chunks.push(chunk);
-            }
-            const blob = new Blob(chunks);
-            if (blobId && (await this._getGitBlobId(blob)) !== blobId.toLowerCase()) {
-                return;
-            }
+            const blob = await response.blob();
+            if (blobId && (await this._getGitBlobId(blob)) !== blobId) return;
             const hashHex = await this._getBlobHash(blob);
-
             await this._storeBlobInCOS(blob, hashHex);
-
-            // Persist the computed hash so future match() calls resolve without the network.
-            try {
-                const hashCache = await this._getHashCache();
-                await hashCache.put(request, new Response(hashHex));
-            } catch {
-                // Cache API unavailable (e.g. non-secure context): COS entry still written.
-            }
+            await this._writeRecord(request, hashHex, blobId);
         } catch {
             // Non-fatal: background store failure must not affect the caller.
         }
     };
 
     /**
+     * @param {string} request
+     * @param {string} hash
+     * @param {string} [blobId]
+     */
+    _writeRecord = async (request, hash, blobId) => {
+        try {
+            const cache = await this._getHashCache();
+            await cache.put(request, new Response(blobId ? `${hash} ${blobId}` : hash));
+        } catch {
+            // Verified bytes remain usable even if the metadata write fails.
+        }
+    };
+
+    /**
      * Deletes the cache entry for the given request.
      *
-     * Removes the computed hash entry from `HASH_CACHE_NAME`, which permanently prevents `match`
-     * from resolving that file. Cross-origin storage itself does not expose a delete API, and the
-     * hash of a file in Git LFS comes from its repo's file listing: for such files nothing is
-     * deleted, and `delete` resolves to `false`.
+     * Removes only the URL record. Shared bytes and revision listings remain available,
+     * so files in Git LFS can still be resolved through their listing.
      *
      * Implements `CacheInterface.delete`.
      *
@@ -301,91 +284,30 @@ export class CrossOriginStorage {
      */
     delete = async (request) => {
         try {
-            const { hash, key } = await this._resolveFile(request);
-            if (!hash || !key) {
-                return false;
-            }
             const hashCache = await this._getHashCache();
-            return await hashCache.delete(key);
+            return await hashCache.delete(request);
         } catch {
             return false;
         }
     };
 
     /**
-     * Remove only a distinct mapping. Versioned URLs can share the same Git blob key.
-     * Use the listing seen by match(), without starting a lookup for an obsolete URL.
-     * @param {string} request
-     * @param {string} storedRequest
-     */
-    _deleteObsolete = async (request, storedRequest) => {
-        /** @param {string} url */
-        const mappingKey = async (url) => {
-            const file = parseHubFile(url);
-            if (!file) return url;
-
-            const entry = CrossOriginStorage.#listings.get(file.listing);
-            const listing = (await entry?.stored) ??
-                (this.allowRemote && entry ? await entry.current : await this._readListing(file.listing));
-            if (!listing || getOwn(listing.hashes, file.path)) return null;
-            const blobId = getOwn(listing.blobs, file.path);
-            return blobId ? file.blobKey(blobId) : null;
-        };
-        const [key, storedKey] = await Promise.all([mappingKey(request), mappingKey(storedRequest)]);
-        if (key && storedKey && key !== storedKey) {
-            const hashCache = await this._getHashCache();
-            await hashCache.delete(key);
-        }
-    };
-
-    /**
-     * Resolves the SHA-256 hash for a given URL.
-     *
-     * For a Hugging Face file URL, the hash of a file in Git LFS comes from the file listing of
-     * its repo revision (see `_getListing`). A file in Git has no hash in the listing: its hash is
-     * computed when it is first downloaded, and persisted to `HASH_CACHE_NAME` under its Git blob
-     * ID from the listing. The blob ID follows from the file's contents, so the hash stays valid
-     * for an unchanged file when its branch moves, and a changed file gets a new key.
-     *
-     * Any other URL keeps its computed hash under the URL itself, as does a Hugging Face file when
-     * `match` finds no listing.
+     * Resolve the listed identity. An empty object allows URL-only caching; null disables
+     * caching for an unlisted path or a Hub download without a current listing.
      *
      * @param {string} url The resource URL to resolve a hash for.
      * @param {boolean} [fresh=false] Whether to wait for this page's lookup of the listing.
-     * @returns {Promise<{ hash: string|null, key: string|null, blobId?: string }>} The hex-encoded SHA-256
-     * hash, or `null` if unavailable; the `HASH_CACHE_NAME` key for a computed hash, or `null` if the hash
-     * comes from a listing or no listing is available; and the Git blob ID of a file in Git.
+     * @returns {Promise<{ hash?: string, blobId?: string }|null>}
      */
     _resolveFile = async (url, fresh = false) => {
-        let key = url;
-        /** @type {string|undefined} */
-        let blobId;
         const file = parseHubFile(url);
-        if (file) {
-            const listing = await this._getListing(file, fresh);
-            if (listing) {
-                const hash = getOwn(listing.hashes, file.path);
-                if (hash) {
-                    return { hash, key: null };
-                }
-                blobId = getOwn(listing.blobs, file.path);
-                if (!blobId) {
-                    return { hash: null, key: null };
-                }
-                key = file.blobKey(blobId);
-            } else if (fresh) {
-                return { hash: null, key: null };
-            }
-            // Without a listing (offline, or remote access disabled), read the hash that versions before
-            // listings stored under the URL itself, so that files cached by them keep loading offline.
-        }
-        try {
-            const hashCache = await this._getHashCache();
-            const cached = await hashCache.match(key);
-            return { hash: cached ? await cached.text() : null, key, blobId };
-        } catch {
-            return { hash: null, key, blobId };
-        }
+        if (!file) return {};
+        const listing = await this._getListing(file, fresh);
+        if (!listing) return fresh ? null : {};
+        const hash = getOwn(listing.hashes, file.path);
+        if (hash) return { hash: hash.toLowerCase() };
+        const blobId = getOwn(listing.blobs, file.path);
+        return blobId ? { blobId: blobId.toLowerCase() } : null;
     };
 
     /**
@@ -461,25 +383,25 @@ export class CrossOriginStorage {
                 return null;
             }
             /** @type {RepoListing} */
-            const parsed = { hashes: {}, blobs: {} };
-            for (const { rfilename, blobId, lfs } of siblings) {
-                if (typeof rfilename !== 'string') {
-                    continue;
-                }
-                if (lfs?.sha256 !== undefined) {
-                    parsed.hashes[rfilename] = lfs.sha256;
-                } else if (blobId !== undefined) {
-                    parsed.blobs[rfilename] = blobId;
+            const listing = { hashes: Object.create(null), blobs: Object.create(null) };
+            for (const sibling of siblings) {
+                const { rfilename, blobId, lfs } = sibling ?? {};
+                if (typeof rfilename !== 'string' || !rfilename) continue;
+                if (lfs !== undefined) {
+                    if (typeof lfs?.sha256 !== 'string' || !SHA256_PATTERN.test(lfs.sha256)) continue;
+                    listing.hashes[rfilename] = lfs.sha256.toLowerCase();
+                } else if (typeof blobId === 'string' && GIT_ID_PATTERN.test(blobId)) {
+                    listing.blobs[rfilename] = blobId.toLowerCase();
                 }
             }
-            const listing = validateListing(parsed);
-            if (listing) {
-                try {
-                    const hashCache = await this._getHashCache();
-                    await hashCache.put(listingUrl, new Response(JSON.stringify(listing)));
-                } catch {
-                    // Cache API unavailable (e.g. non-secure context): the listing serves this page only.
-                }
+            if (siblings.length && !Object.keys(listing.hashes).length && !Object.keys(listing.blobs).length) {
+                return null;
+            }
+            try {
+                const hashCache = await this._getHashCache();
+                await hashCache.put(listingUrl, new Response(JSON.stringify(listing)));
+            } catch {
+                // Cache API unavailable (e.g. non-secure context): the listing serves this page only.
             }
             return listing;
         } catch {

@@ -79,7 +79,7 @@ describe("Session-scoped resource loading", () => {
       // The Git blob ID of a file, as the Hub lists it.
       const gitBlobId = (text) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
       const BLOB_ID = gitBlobId("{}");
-      const BLOB_KEY = `https://huggingface.co/git-blobs/${BLOB_ID}`;
+      const CONFIG_HASH = createHash("sha256").update("{}").digest("hex");
       const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 
       /** @type {Map<string, string>} */
@@ -186,17 +186,20 @@ describe("Session-scoped resource loading", () => {
         expect(fetch).not.toHaveBeenCalled();
       });
 
-      it("should key the computed hash of a file in Git by its blob ID", async () => {
+      it("should store the computed hash and Git ID under the exact URL", async () => {
         const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "config.json", blobId: BLOB_ID }]));
         const cache = new CrossOriginStorage({ fetch });
         const url = fileUrl("git", "main", "config.json");
 
         await cache.put(url, new Response("{}"));
-        await waitFor(() => hashCache.has(BLOB_KEY));
+        await waitFor(() => hashCache.has(url));
 
-        expect(hashCache.has(url)).toBe(false);
-        expect(storage.has(hashCache.get(BLOB_KEY))).toBe(true);
+        expect(hashCache.get(url)).toBe(`${CONFIG_HASH} ${BLOB_ID}`);
+        expect(storage.has(CONFIG_HASH)).toBe(true);
         await expect((await cache.match(url)).text()).resolves.toBe("{}");
+        hashCache.delete(listingUrl("git", "main"));
+        const offline = await visit({ allowRemote: false });
+        await expect((await offline.match(url)).text()).resolves.toBe("{}");
       });
 
       it.each([
@@ -207,10 +210,15 @@ describe("Session-scoped resource loading", () => {
         const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "config.json", blobId: gitBlobId(listed) }]));
         const cache = new CrossOriginStorage({ fetch });
 
-        await cache.put(fileUrl(repo, "main", "config.json"), new Response(downloaded));
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        const url = fileUrl(repo, "main", "config.json");
+        const previous = `${CONFIG_HASH} ${BLOB_ID}`;
+        hashCache.set(url, previous);
+        const store = jest.spyOn(cache, "_processAndStore");
+        await cache.put(url, new Response(downloaded));
+        await store.mock.results[0].value;
 
-        expect(hashCache.has(`https://huggingface.co/git-blobs/${gitBlobId(listed)}`)).toBe(false);
+        expect(hashCache.get(url)).toBe(previous);
+        expect(getFileHandle).not.toHaveBeenCalled();
         expect(storage.size).toBe(0);
       });
 
@@ -226,6 +234,7 @@ describe("Session-scoped resource loading", () => {
       describe.each([
         ["missing", undefined],
         ["non-array", {}],
+        ["all-invalid", [null, { rfilename: "config.json", blobId: [BLOB_ID] }, { rfilename: "model.onnx", lfs: { sha256: [OLD_HASH] } }]],
       ])("listing with %s siblings", (variant, siblings) => {
         it("preserves the stored listing for the next offline visit", async () => {
           const repo = `warm-${variant}`;
@@ -257,9 +266,28 @@ describe("Session-scoped resource loading", () => {
         });
       });
 
-      it("stores an empty siblings array as a valid listing", async () => {
+      it("ignores invalid siblings without treating broken LFS pointers as Git files", async () => {
+        const cache = new CrossOriginStorage({ fetch: async () => listingResponse(NEW_COMMIT, [
+          null, { rfilename: "", blobId: BLOB_ID }, { rfilename: 42, blobId: BLOB_ID },
+          { rfilename: "bad", lfs: {}, blobId: BLOB_ID },
+          { rfilename: "config.json", blobId: BLOB_ID.toUpperCase() },
+          { rfilename: "model.onnx", lfs: { sha256: NEW_HASH.toUpperCase() } },
+        ]) });
+        storage.set(NEW_HASH, new Blob(["weights"]));
+        await expect((await cache.match(fileUrl("mixed", "main", "model.onnx"))).text()).resolves.toBe("weights");
+        expect(JSON.parse(hashCache.get(listingUrl("mixed", "main")))).toEqual({
+          hashes: { "model.onnx": NEW_HASH }, blobs: { "config.json": BLOB_ID },
+        });
+      });
+
+      it("stores an empty siblings array as a valid listing and ignores old URL records", async () => {
         const cache = new CrossOriginStorage({ fetch: async () => listingResponse(NEW_COMMIT, []) });
-        await expect(cache.match(fileUrl("empty", "main", "model.onnx"))).resolves.toBeUndefined();
+        const url = fileUrl("empty", "main", "model.onnx");
+        hashCache.set(url, OLD_HASH);
+        storage.set(OLD_HASH, new Blob(["old"]));
+        await expect(cache.match(url)).resolves.toBeUndefined();
+        await cache.put(url, new Response("new"));
+        expect(getFileHandle).not.toHaveBeenCalled();
         expect(JSON.parse(hashCache.get(listingUrl("empty", "main")))).toEqual({ hashes: {}, blobs: {} });
       });
 
@@ -275,12 +303,16 @@ describe("Session-scoped resource loading", () => {
         const first = await visit({ fetch: jest.fn(listingAt(OLD_COMMIT, OLD_HASH)) });
         await expect(first.match(url)).resolves.toBeUndefined();
         await first.put(url, new Response("{}"));
-        await waitFor(() => hashCache.has(BLOB_KEY));
+        await waitFor(() => hashCache.has(url));
+        storage.set(OLD_HASH, new Blob(["old"]));
+        storage.set(NEW_HASH, new Blob(["new"]));
+        const weights = fileUrl("moved", "main", "model.onnx");
 
         // Visit 2: `main` moved to commit B, which changed model.onnx but not config.json.
         // The stored listing serves config.json, and the listing is refreshed to B.
         const second = await visit({ fetch: jest.fn(listingAt(NEW_COMMIT, NEW_HASH)) });
         await expect((await second.match(url)).text()).resolves.toBe("{}");
+        await expect((await second.match(weights)).text()).resolves.toBe("old");
         await waitFor(() => hashCache.get(listingUrl("moved", "main")).includes(NEW_HASH));
         expect(hashCache.get(listingUrl("moved", "main"))).toContain(NEW_HASH);
 
@@ -288,6 +320,38 @@ describe("Session-scoped resource loading", () => {
         const fetch = jest.fn();
         const third = await visit({ fetch, allowRemote: false });
         await expect((await third.match(url)).text()).resolves.toBe("{}");
+        await expect(third.delete(weights)).resolves.toBe(false);
+        await expect((await third.match(weights)).text()).resolves.toBe("new");
+        expect(fetch).not.toHaveBeenCalled();
+      });
+
+      it("rejects a stale pair after refresh and replaces it with a verified download", async () => {
+        const url = fileUrl("changed", "main", "config.json");
+        storeListing("changed", "main", {}, { "config.json": gitBlobId("old") });
+        hashCache.set(url, `${OLD_HASH} ${gitBlobId("old")}`);
+        storage.set(OLD_HASH, new Blob(["old"]));
+        const fetch = async () => listingResponse(NEW_COMMIT, [{ rfilename: "config.json", blobId: BLOB_ID }]);
+        const warm = await visit({ fetch });
+        const refresh = jest.spyOn(warm, "_fetchListing");
+        await expect((await warm.match(url)).text()).resolves.toBe("old");
+        await refresh.mock.results[0].value;
+        const next = await visit({ fetch });
+        await expect(next.match(url)).resolves.toBeUndefined();
+        await next.put(url, new Response("{}"));
+        await waitFor(() => hashCache.get(url) === `${CONFIG_HASH} ${BLOB_ID}`);
+        await expect((await next.match(url)).text()).resolves.toBe("{}");
+      });
+
+      it("keeps non-Hub resources keyed by URL with a bare hash", async () => {
+        const url = "https://example.org/config.json";
+        const fetch = jest.fn();
+        const cache = new CrossOriginStorage({ fetch });
+        await cache.put(url, new Response("{}"));
+        await waitFor(() => hashCache.has(url));
+        expect(hashCache.get(url)).toBe(CONFIG_HASH);
+        await expect((await cache.match(url)).text()).resolves.toBe("{}");
+        await expect(cache.delete(url)).resolves.toBe(true);
+        await expect(cache.match(url)).resolves.toBeUndefined();
         expect(fetch).not.toHaveBeenCalled();
       });
 
@@ -327,7 +391,7 @@ describe("Session-scoped resource loading", () => {
         await expect(response.text()).resolves.toBe("{}");
         expect(getFileHandle).toHaveBeenCalledTimes(1);
         expect(getFileHandle).toHaveBeenCalledWith({ algorithm: "SHA-256", value: hash });
-        expect(hashCache.get(BLOB_KEY)).toBe(hash);
+        expect(hashCache.get(url)).toBe(`${hash} ${BLOB_ID}`);
         await expect((await offline.match(url)).text()).resolves.toBe("{}");
         expect(verify).toHaveBeenCalledTimes(1);
         expect(fetch).toHaveBeenCalledTimes(1);
@@ -341,7 +405,6 @@ describe("Session-scoped resource loading", () => {
         const cache = new CrossOriginStorage({ allowRemote: false });
 
         await expect(cache.match(url)).resolves.toBeUndefined();
-        expect(hashCache.has(BLOB_KEY)).toBe(false);
         expect(hashCache.get(url)).toBe(OLD_HASH);
       });
 
@@ -353,10 +416,12 @@ describe("Session-scoped resource loading", () => {
         await expect(cache.match(url)).resolves.toBeUndefined();
         hashCache.set(url, "invalid");
         await expect(cache.match(url)).resolves.toBeUndefined();
+        hashCache.set(url, `${OLD_HASH}  ${BLOB_ID}`);
+        await expect(cache.match(url)).resolves.toBeUndefined();
         expect(getFileHandle).not.toHaveBeenCalled();
         hashCache.set(url, OLD_HASH);
         await expect(cache.match(url)).resolves.toBeUndefined();
-        expect(hashCache.has(BLOB_KEY)).toBe(false);
+        expect(hashCache.get(url)).toBe(OLD_HASH);
       });
 
       it("should keep verified legacy bytes readable if promotion fails", async () => {
@@ -369,23 +434,30 @@ describe("Session-scoped resource loading", () => {
 
         await expect((await cache.match(url)).text()).resolves.toBe("{}");
         expect(hashCache.get(url)).toBe(OLD_HASH);
-        expect(hashCache.has(BLOB_KEY)).toBe(false);
+        await expect((await cache.match(url)).text()).resolves.toBe("{}");
       });
 
       it("should only promote the exact versioned URL and respect deletion", async () => {
         const url = fileUrl("versioned-legacy", "refs%2Fpr%2F1", "my%20config.json");
         const versioned = `${url}?v=2`;
+        const fetch = jest.fn();
+        const online = new CrossOriginStorage({ fetch });
         storeListing("versioned-legacy", "refs%2Fpr%2F1", {}, { "my config.json": BLOB_ID });
         hashCache.set(url, OLD_HASH);
         storage.set(OLD_HASH, new Blob(["{}"]));
         const cache = new CrossOriginStorage({ allowRemote: false });
 
+        hashCache.set(versioned, OLD_HASH);
+        await expect(online.delete(versioned)).resolves.toBe(true);
         await expect(cache.match(versioned)).resolves.toBeUndefined();
         hashCache.set(versioned, OLD_HASH);
         await expect((await cache.match(versioned)).text()).resolves.toBe("{}");
-        await expect(cache.delete(versioned)).resolves.toBe(true);
+        expect(hashCache.get(versioned)).toBe(`${OLD_HASH} ${BLOB_ID}`);
+        await expect(online.delete(versioned)).resolves.toBe(true);
         await expect(cache.match(versioned)).resolves.toBeUndefined();
         expect(hashCache.get(url)).toBe(OLD_HASH);
+        await expect((await cache.match(url)).text()).resolves.toBe("{}");
+        expect(fetch).not.toHaveBeenCalled();
       });
 
       describe("Model file loading", () => {
@@ -402,7 +474,7 @@ describe("Session-scoped resource loading", () => {
           Object.assign(env, saved);
         });
 
-        it("keeps the promoted blob when refreshing an obsolete URL", async () => {
+        it("keeps the current URL when refreshing an obsolete URL", async () => {
           const file = "tokenizer_config.json";
           const url = fileUrl("cleanup", "main", file);
           const hash = createHash("sha256").update("{}").digest("hex");
@@ -417,8 +489,9 @@ describe("Session-scoped resource loading", () => {
 
           expect(new TextDecoder().decode(await load(false))).toBe("{}");
           expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ cache: "reload" }));
-          expect(hashCache.get(BLOB_KEY)).toBe(hash);
-          expect(hashCache.has(url)).toBe(false);
+          const current = `${url}?__transformersjs_cache_version=1`;
+          await waitFor(() => hashCache.has(current));
+          expect(hashCache.get(current)).toBe(`${hash} ${BLOB_ID}`);
           fetch.mockClear();
           expect(new TextDecoder().decode(await load(true))).toBe("{}");
           expect(fetch).not.toHaveBeenCalled();
