@@ -596,7 +596,7 @@ export class PreTrainedTokenizer
      * @param {boolean} [options.add_special_tokens=true] Whether or not to add the special tokens associated with the corresponding model.
      * @param {boolean|null} [options.return_token_type_ids=null] Whether to return token_type_ids.
      * @returns {{input_ids: number[], attention_mask: number[], token_type_ids?: number[]}} An object containing the encoded text.
-     * @private
+     * @protected
      */
     _encode_plus(text, { text_pair = null, add_special_tokens = true, return_token_type_ids = null } = {}) {
         const { ids, attention_mask, token_type_ids } = this._tokenizer.encode(text, {
@@ -686,7 +686,13 @@ export class PreTrainedTokenizer
      * ids) returns a single parsed message; a batch (an array of strings, an array of token-id sequences,
      * or a 2D tensor) returns an array of parsed messages, one per item.
      *
-     * Regions with `content: "python-call-list"` (e.g. `[get_weather(city='Paris', days=2)]`) are parsed with a
+     * In `json` and `int` regions, integer literals outside JavaScript's safe integer range are returned
+     * as exact strings. Safe integers, decimals, and exponent forms such as `1e20` remain numbers in JSON.
+     * Tool arguments declared solely as `integer` also keep out-of-range integers as strings. If the
+     * schema instead casts an argument to `number` (including via `["integer", "number"]`), both bare
+     * and quoted integers are converted to JavaScript numbers and can lose precision.
+     *
+     * `python-call-list` rejects out-of-range integer literals. These regions (e.g. `[get_weather(city='Paris', days=2)]`) are parsed with a
      * strict grammar of keyword-argument calls, without evaluating them; anything else is an error for the region.
      *
      * **Example:** Parse a generated response.

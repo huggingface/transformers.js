@@ -135,7 +135,6 @@ function rewrite_python_to_js(pattern, end_of_input = true) {
                 const e = pattern[i + 1];
                 const complement = CLASS_COMPLEMENT_ALTERNATIVES.get(e);
                 const set_valued = complement !== undefined || (e !== undefined && 'wWdDsS'.includes(e));
-                if (set_valued && tail === 'range') throw new Error('bad character range');
                 if (complement !== undefined) {
                     alternatives.push(complement);
                     i += 2;
@@ -145,8 +144,13 @@ function rewrite_python_to_js(pattern, end_of_input = true) {
                 tail = tail === 'range' ? 'complete_range' : set_valued ? 'set' : 'scalar';
             } else {
                 const character = next_character();
-                if (character === '-' && tail && tail !== 'complete_range' && pattern[i] !== ']') {
-                    if (tail === 'set') throw new Error('bad character range');
+                // Python's regex treats the hyphen as literal if either endpoint is a character set.
+                if (
+                    character === '-' &&
+                    tail === 'scalar' &&
+                    pattern[i] !== ']' &&
+                    !(pattern[i] === '\\' && 'wWdDsS'.includes(pattern[i + 1]))
+                ) {
                     fragment += '-';
                     tail = 'range';
                 } else {

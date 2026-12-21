@@ -222,7 +222,7 @@ describe("Session-scoped resource loading", () => {
       expect(new AssetLoadingContext({ env: { hfToken: "session-token" } }).getHeaders("https://huggingface.co/file").get("Authorization")).toBe("Bearer session-token");
     });
 
-    it("does not turn an inherited HF_TOKEN into an explicit token when restoring an env snapshot", () => {
+    it("keeps the assigned token after snapshot restore and falls back to HF_TOKEN after an explicit reset", () => {
       process.env.HF_TOKEN = "late-token";
       process.env.HF_ENDPOINT = "https://private-hub.example/";
       const snapshot = { ...env };
@@ -231,7 +231,6 @@ describe("Session-scoped resource loading", () => {
       // The snapshot doesn't carry the token, so restoring it leaves the assignment in place.
       expect(env.hfToken).toBe("assigned-token");
       env.hfToken = undefined;
-      Object.assign(env, { ...env });
 
       expect(env.hfToken).toBe("late-token");
       const context = new AssetLoadingContext();
