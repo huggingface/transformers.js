@@ -151,13 +151,36 @@ export class CrossOriginStorage {
      * @returns {Promise<Response|undefined>} The cached `Response`, or `undefined` if not found.
      */
     match = async (request) => {
-        const { hash: hashValue } = await this._resolveFile(request);
-        if (!hashValue) {
-            return undefined;
-        }
+        const { hash, key, blobId } = await this._resolveFile(request);
         try {
+            let hashValue = hash;
+            if (!hashValue) {
+                if (!blobId || !key) {
+                    return undefined;
+                }
+                // Earlier versions stored the hash under the URL, which may now name a different blob.
+                const hashCache = await this._getHashCache();
+                const legacy = await hashCache.match(request);
+                hashValue = await legacy?.text();
+                if (!hashValue || !SHA256_PATTERN.test(hashValue)) {
+                    return undefined;
+                }
+            }
             const handle = await navigator.crossOriginStorage.getFileHandle(makeHashDescriptor(hashValue));
             const blob = await handle.getFile();
+            if (!hash) {
+                if ((await this._getGitBlobId(blob)) !== blobId.toLowerCase()) {
+                    return undefined;
+                }
+                try {
+                    const hashCache = await this._getHashCache();
+                    await hashCache.put(key, new Response(hashValue));
+                    // Retire the URL only after promotion so delete() cannot resurrect the entry.
+                    await hashCache.delete(request);
+                } catch {
+                    // The verified bytes are usable even if the metadata could not be updated.
+                }
+            }
             return new Response(blob, {
                 headers: {
                     'Content-Length': String(blob.size),

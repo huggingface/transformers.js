@@ -264,6 +264,89 @@ describe("Session-scoped resource loading", () => {
         expect(storage.size).toBe(1);
       });
 
+      it("should promote a legacy config offline once another file populates the listing", async () => {
+        const url = fileUrl("mixed-upgrade", "main", "config.json");
+        const hash = createHash("sha256").update("{}").digest("hex");
+        hashCache.set(url, hash);
+        storage.set(hash, new Blob(["{}"]));
+        storage.set(NEW_HASH, new Blob(["weights"]));
+        const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [
+          { rfilename: "config.json", blobId: BLOB_ID },
+          { rfilename: "model.onnx", lfs: { sha256: NEW_HASH } },
+        ]));
+        const offline = new CrossOriginStorage({ fetch, allowRemote: false });
+        const verify = jest.spyOn(offline, "_getGitBlobId");
+        await expect((await offline.match(url)).text()).resolves.toBe("{}");
+        const online = new CrossOriginStorage({ fetch });
+        await expect((await online.match(fileUrl("mixed-upgrade", "main", "model.onnx"))).text()).resolves.toBe("weights");
+
+        getFileHandle.mockClear();
+        const response = await offline.match(url);
+        expect(response.headers.get("Content-Length")).toBe("2");
+        await expect(response.text()).resolves.toBe("{}");
+        expect(getFileHandle).toHaveBeenCalledTimes(1);
+        expect(getFileHandle).toHaveBeenCalledWith({ algorithm: "SHA-256", value: hash });
+        expect(hashCache.get(BLOB_KEY)).toBe(hash);
+        await expect((await offline.match(url)).text()).resolves.toBe("{}");
+        expect(verify).toHaveBeenCalledTimes(1);
+        expect(fetch).toHaveBeenCalledTimes(1);
+      });
+
+      it("should not promote or serve legacy bytes when the listed Git file changed", async () => {
+        const url = fileUrl("changed-legacy", "main", "config.json");
+        storeListing("changed-legacy", "main", {}, { "config.json": BLOB_ID });
+        hashCache.set(url, OLD_HASH);
+        storage.set(OLD_HASH, new Blob(["stale"]));
+        const cache = new CrossOriginStorage({ allowRemote: false });
+
+        await expect(cache.match(url)).resolves.toBeUndefined();
+        expect(hashCache.has(BLOB_KEY)).toBe(false);
+        expect(hashCache.get(url)).toBe(OLD_HASH);
+      });
+
+      it("should miss on missing or malformed legacy hashes and missing COS files", async () => {
+        const url = fileUrl("missing-legacy", "main", "config.json");
+        storeListing("missing-legacy", "main", {}, { "config.json": BLOB_ID });
+        const cache = new CrossOriginStorage({ allowRemote: false });
+
+        await expect(cache.match(url)).resolves.toBeUndefined();
+        hashCache.set(url, "invalid");
+        await expect(cache.match(url)).resolves.toBeUndefined();
+        expect(getFileHandle).not.toHaveBeenCalled();
+        hashCache.set(url, OLD_HASH);
+        await expect(cache.match(url)).resolves.toBeUndefined();
+        expect(hashCache.has(BLOB_KEY)).toBe(false);
+      });
+
+      it("should keep verified legacy bytes readable if promotion fails", async () => {
+        const url = fileUrl("failed-promotion", "main", "config.json");
+        storeListing("failed-promotion", "main", {}, { "config.json": BLOB_ID });
+        hashCache.set(url, OLD_HASH);
+        storage.set(OLD_HASH, new Blob(["{}"]));
+        const cache = new CrossOriginStorage({ allowRemote: false });
+        jest.spyOn(await cache._getHashCache(), "put").mockRejectedValue(new Error("QuotaExceededError"));
+
+        await expect((await cache.match(url)).text()).resolves.toBe("{}");
+        expect(hashCache.get(url)).toBe(OLD_HASH);
+        expect(hashCache.has(BLOB_KEY)).toBe(false);
+      });
+
+      it("should only promote the exact versioned URL and respect deletion", async () => {
+        const url = fileUrl("versioned-legacy", "refs%2Fpr%2F1", "my%20config.json");
+        const versioned = `${url}?v=2`;
+        storeListing("versioned-legacy", "refs%2Fpr%2F1", {}, { "my config.json": BLOB_ID });
+        hashCache.set(url, OLD_HASH);
+        storage.set(OLD_HASH, new Blob(["{}"]));
+        const cache = new CrossOriginStorage({ allowRemote: false });
+
+        await expect(cache.match(versioned)).resolves.toBeUndefined();
+        hashCache.set(versioned, OLD_HASH);
+        await expect((await cache.match(versioned)).text()).resolves.toBe("{}");
+        await expect(cache.delete(versioned)).resolves.toBe(true);
+        await expect(cache.match(versioned)).resolves.toBeUndefined();
+        expect(hashCache.get(url)).toBe(OLD_HASH);
+      });
+
       it("should not look up listings when remote access is disabled", async () => {
         const stored = fileUrl("local-only", "main", "model.onnx");
         const legacy = fileUrl("local-only-legacy", "main", "model.onnx");
