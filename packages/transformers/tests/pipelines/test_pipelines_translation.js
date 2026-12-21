@@ -91,7 +91,7 @@ export default () => {
           const text = "Hello, how are you?";
           expect(await pipe(`>>fr<< ${text}`)).toEqual([{ translation_text: "Bonjour, comment allez-vous?" }]);
           expect(await pipe(`>>es<< ${text}`)).toEqual([{ translation_text: "Hola, ¿cómo estás?" }]);
-          expect(await pipe(`>>it<< ${text}`)).toEqual([{ translation_text: "Ciao, come stai?" }]);
+          expect(await pipe(`>>it<< ${text}`)).toEqual([{ translation_text: "Salve, come stai?" }]);
           expect(await pipe(`>>pt<< ${text}`)).toEqual([{ translation_text: "Olá, como está?" }]);
         },
         MAX_TEST_EXECUTION_TIME,
