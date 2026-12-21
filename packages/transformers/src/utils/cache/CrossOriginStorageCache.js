@@ -313,6 +313,32 @@ export class CrossOriginStorage {
     };
 
     /**
+     * Remove only a distinct mapping. Versioned URLs can share the same Git blob key.
+     * Use the listing seen by match(), without starting a lookup for an obsolete URL.
+     * @param {string} request
+     * @param {string} storedRequest
+     */
+    _deleteObsolete = async (request, storedRequest) => {
+        /** @param {string} url */
+        const mappingKey = async (url) => {
+            const file = parseHubFile(url);
+            if (!file) return url;
+
+            const entry = CrossOriginStorage.#listings.get(file.listing);
+            const listing = (await entry?.stored) ??
+                (this.allowRemote && entry ? await entry.current : await this._readListing(file.listing));
+            if (!listing || getOwn(listing.hashes, file.path)) return null;
+            const blobId = getOwn(listing.blobs, file.path);
+            return blobId ? file.blobKey(blobId) : null;
+        };
+        const [key, storedKey] = await Promise.all([mappingKey(request), mappingKey(storedRequest)]);
+        if (key && storedKey && key !== storedKey) {
+            const hashCache = await this._getHashCache();
+            await hashCache.delete(key);
+        }
+    };
+
+    /**
      * Resolves the SHA-256 hash for a given URL.
      *
      * For a Hugging Face file URL, the hash of a file in Git LFS comes from the file listing of

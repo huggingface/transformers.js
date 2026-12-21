@@ -6,7 +6,7 @@ import { CrossOriginStorage } from "../../src/utils/cache/CrossOriginStorageCach
 import { env, resolveEnv } from "../../src/env.js";
 import { FileCache } from "../../src/utils/cache/FileCache.js";
 import { AssetLoadingContext } from "../../src/utils/hub/AssetLoadingContext.js";
-import { getModelJSON } from "../../src/utils/hub.js";
+import { getModelFile, getModelJSON } from "../../src/utils/hub.js";
 import { Pipeline, getSessionEnv, prepareImages, prepareAudios } from "../../src/pipelines/_base.js";
 
 describe("Session-scoped resource loading", () => {
@@ -345,6 +345,59 @@ describe("Session-scoped resource loading", () => {
         await expect(cache.delete(versioned)).resolves.toBe(true);
         await expect(cache.match(versioned)).resolves.toBeUndefined();
         expect(hashCache.get(url)).toBe(OLD_HASH);
+      });
+
+      describe("Model file loading", () => {
+        let saved;
+        beforeEach(() => {
+          const settings = {
+            experimental_useCrossOriginStorage: true, allowLocalModels: true, localModelPath: "/models/",
+            useFS: false, useCustomCache: false, useBrowserCache: false, useFSCache: false,
+          };
+          saved = Object.fromEntries(Object.keys(settings).map((key) => [key, env[key]]));
+          Object.assign(env, settings);
+        });
+        afterEach(() => {
+          Object.assign(env, saved);
+        });
+
+        it("keeps the promoted blob when refreshing an obsolete URL", async () => {
+          const file = "tokenizer_config.json";
+          const url = fileUrl("cleanup", "main", file);
+          const hash = createHash("sha256").update("{}").digest("hex");
+          hashCache.set(url, hash);
+          storage.set(hash, new Blob(["{}"]));
+          const fetch = jest.fn(async (key) => {
+            if (key === listingUrl("cleanup", "main")) return listingResponse(NEW_COMMIT, [{ rfilename: file, blobId: BLOB_ID }]);
+            if (key === url) return new Response("{}");
+            return new Response(null, { status: 404 });
+          });
+          const load = (local_files_only) => getModelFile("org/cleanup", file, true, { local_files_only, env: { fetch } });
+
+          expect(new TextDecoder().decode(await load(false))).toBe("{}");
+          expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ cache: "reload" }));
+          expect(hashCache.get(BLOB_KEY)).toBe(hash);
+          expect(hashCache.has(url)).toBe(false);
+          fetch.mockClear();
+          expect(new TextDecoder().decode(await load(true))).toBe("{}");
+          expect(fetch).not.toHaveBeenCalled();
+        });
+
+        it("removes a distinct obsolete mapping even when it points to the same bytes", async () => {
+          const fetch = jest.fn();
+          const context = new AssetLoadingContext({ env: { fetch } });
+          const cache = await context.getCache();
+          const resource = context.resolve("org/distinct", "tokenizer_config.json", cache);
+          hashCache.set(resource.localPath, OLD_HASH);
+          hashCache.set(resource.localCacheKey, OLD_HASH);
+          storage.set(OLD_HASH, new Blob(["{}"]));
+
+          await context.cleanup(cache, resource, resource.localCacheKey);
+          expect(hashCache.has(resource.localPath)).toBe(false);
+          expect(hashCache.get(resource.localCacheKey)).toBe(OLD_HASH);
+          expect(fetch).not.toHaveBeenCalled();
+          expect(getFileHandle).toHaveBeenCalledTimes(1);
+        });
       });
 
       it("should not look up listings when remote access is disabled", async () => {
