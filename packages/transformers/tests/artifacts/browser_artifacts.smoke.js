@@ -2,9 +2,9 @@ import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 
 // These are consumption tests of freshly built distribution files, not source-import scans.
-// Run the package build before this suite. No Node polyfills, aliases or externalization are used.
+// No Node polyfills, aliases or externalization are used.
 const artifacts = ["transformers.web.js", "transformers.web.min.js", "transformers.js", "transformers.min.js"];
-const dist = fileURLToPath(new URL("../dist/", import.meta.url));
+const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
 const outdir = dist + "browser-consumption";
 const entry = (name) => dist + name;
 const inspect = async (name) => {

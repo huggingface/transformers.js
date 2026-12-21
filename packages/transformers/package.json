@@ -28,6 +28,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs && pnpm typegen",
     "test": "node --experimental-vm-modules --expose-gc node_modules/jest/bin/jest.js --verbose --logHeapUsage",
+    "test:built": "node --experimental-vm-modules --expose-gc node_modules/jest/bin/jest.js --testMatch \"**/tests/artifacts/*.smoke.js\" --verbose --logHeapUsage",
     "docs-generate": "node ./docs/scripts/generate-all.js",
     "docs-validate": "node ./docs/scripts/validate.js",
     "docs-build": "doc-builder build transformers.js ./docs/source/ --not_python_module --build_dir ./docs/build/",
