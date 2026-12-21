@@ -457,9 +457,12 @@ export class CrossOriginStorage {
                 return null;
             }
             const { siblings } = await response.json();
+            if (!Array.isArray(siblings)) {
+                return null;
+            }
             /** @type {RepoListing} */
             const parsed = { hashes: {}, blobs: {} };
-            for (const { rfilename, blobId, lfs } of Array.isArray(siblings) ? siblings : []) {
+            for (const { rfilename, blobId, lfs } of siblings) {
                 if (typeof rfilename !== 'string') {
                     continue;
                 }

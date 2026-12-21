@@ -214,15 +214,56 @@ describe("Session-scoped resource loading", () => {
         expect(storage.size).toBe(0);
       });
 
+      // Each visit is a new page: a fresh module, with no listing looked up yet.
+      const visit = async (options) => {
+        let module;
+        await jest.isolateModulesAsync(async () => {
+          module = await import("../../src/utils/cache/CrossOriginStorageCache.js");
+        });
+        return new module.CrossOriginStorage(options);
+      };
+
+      describe.each([
+        ["missing", undefined],
+        ["non-array", {}],
+      ])("listing with %s siblings", (variant, siblings) => {
+        it("preserves the stored listing for the next offline visit", async () => {
+          const repo = `warm-${variant}`;
+          const url = fileUrl(repo, "main", "model.onnx");
+          storeListing(repo, "main", { "model.onnx": OLD_HASH });
+          const stored = hashCache.get(listingUrl(repo, "main"));
+          storage.set(OLD_HASH, new Blob(["weights"]));
+          const cache = await visit({ fetch: async () => listingResponse(NEW_COMMIT, siblings) });
+          const refresh = jest.spyOn(cache, "_fetchListing");
+          await expect((await cache.match(url)).text()).resolves.toBe("weights");
+          await expect(refresh.mock.results[0].value).resolves.toBeNull();
+          expect(hashCache.get(listingUrl(repo, "main"))).toBe(stored);
+
+          const offline = await visit({ allowRemote: false });
+          await expect((await offline.match(url)).text()).resolves.toBe("weights");
+        });
+
+        it("allows another session to retry a cold lookup", async () => {
+          const repo = `cold-${variant}`;
+          const url = fileUrl(repo, "main", "model.onnx");
+          storage.set(NEW_HASH, new Blob(["weights"]));
+          const cache = new CrossOriginStorage({ fetch: async () => listingResponse(NEW_COMMIT, siblings) });
+          await expect(cache.match(url)).resolves.toBeUndefined();
+          expect(hashCache.has(listingUrl(repo, "main"))).toBe(false);
+
+          const fetch = jest.fn(async () => listingResponse(NEW_COMMIT, [{ rfilename: "model.onnx", lfs: { sha256: NEW_HASH } }]));
+          await expect((await new CrossOriginStorage({ fetch }).match(url)).text()).resolves.toBe("weights");
+          expect(fetch).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      it("stores an empty siblings array as a valid listing", async () => {
+        const cache = new CrossOriginStorage({ fetch: async () => listingResponse(NEW_COMMIT, []) });
+        await expect(cache.match(fileUrl("empty", "main", "model.onnx"))).resolves.toBeUndefined();
+        expect(JSON.parse(hashCache.get(listingUrl("empty", "main")))).toEqual({ hashes: {}, blobs: {} });
+      });
+
       it("should keep an unchanged file in Git readable offline after its branch moves", async () => {
-        // Each visit is a new page: a fresh module, with no listing looked up yet.
-        const visit = async (options) => {
-          let module;
-          await jest.isolateModulesAsync(async () => {
-            module = await import("../../src/utils/cache/CrossOriginStorageCache.js");
-          });
-          return new module.CrossOriginStorage(options);
-        };
         const listingAt = (sha, modelHash) => async () =>
           listingResponse(sha, [
             { rfilename: "config.json", blobId: BLOB_ID },
