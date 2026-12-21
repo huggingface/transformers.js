@@ -323,6 +323,16 @@ describe("Logits Processors", () => {
         }
       }
     });
+
+    it("throws for a NaN or +Infinity score when top_p is set", async () => {
+      for (const config of [{ top_p: 0.9 }, { top_k: 2, top_p: 0.9 }]) {
+        for (const value of [NaN, Infinity]) {
+          const scores = make_scores({ 10: 0.6, 11: 0.4 });
+          scores.data[12] = value;
+          await expect(sample(scores, { top_k: 0, ...config }, 1)).rejects.toThrow(`one is ${value}`);
+        }
+      }
+    });
   });
 
   describe("warpers", () => {
@@ -435,6 +445,47 @@ describe("Logits Processors", () => {
         logits.data[1] = -Infinity; // the remaining probabilities are 1/6, 2/6 and 3/6
         expect(kept(new TopPLogitsWarper(0.6), logits)[0]).toEqual([false, false, true, true]);
       });
+
+      it("does not depend on the order of many small probabilities", () => {
+        // Each of the small tokens has a probability of about 4e-17, too small to change a sum of 2 when added
+        // to it, but together they make the first large token fall just short of 0.5, so both are needed.
+        const small = new Array(32766).fill(-37);
+        for (const scores of [
+          [0, 0, ...small],
+          [...small, 0, 0],
+        ]) {
+          const output = new TopPLogitsWarper(0.5)([[0n]], new Tensor("float32", scores, [1, scores.length]));
+          // Only the two large tokens are kept.
+          expect(Array.from(output.data).filter((x) => x !== -Infinity)).toEqual([0, 0]);
+        }
+      });
+
+      it("adds up many small probabilities after a large one", () => {
+        // `top_p` leaves out half of the total probability of the small tokens, so half of them are needed.
+        // Without compensation, they would not change the running sum, and all of them would be kept.
+        const small = new Array(32766).fill(-37);
+        const top_p = 1 - (small.length * Math.exp(-37)) / 4;
+        for (const scores of [
+          [0, 0, ...small],
+          [...small, 0, 0],
+        ]) {
+          const output = new TopPLogitsWarper(top_p)([[0n]], new Tensor("float32", scores, [1, scores.length]));
+          const num_kept = Array.from(output.data).filter((x) => x !== -Infinity).length;
+          // A few tokens more or less are possible, since `top_p` itself is rounded.
+          expect(Math.abs(num_kept - (2 + small.length / 2))).toBeLessThan(10);
+        }
+      });
+    });
+
+    describe("invalid scores", () => {
+      it("throws for NaN and +Infinity scores", () => {
+        for (const warper of [new TopPLogitsWarper(0.9), new TopKLogitsWarper(1)]) {
+          for (const value of [NaN, Infinity]) {
+            const logits = new Tensor("float32", [0, value, 1], [1, 3]);
+            expect(() => warper([[0n]], logits)).toThrow(`Scores must be finite or \`-Infinity\`, but one is ${value}.`);
+          }
+        }
+      });
     });
 
     describe("TopKLogitsWarper", () => {
@@ -476,6 +527,12 @@ describe("Logits Processors", () => {
         const output = new TopKLogitsWarper(2)(INPUT_IDS, logits);
         expect(output).toBe(logits);
         expect(Array.from(logits.data.subarray(0, 4), (x) => x !== -Infinity)).toEqual([false, true, false, true]);
+      });
+
+      it("validates top_k", () => {
+        for (const top_k of [0, -1, 1.5]) {
+          expect(() => new TopKLogitsWarper(top_k)).toThrow("`top_k` must be a positive integer");
+        }
       });
 
       it("validates min_tokens_to_keep", () => {

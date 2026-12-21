@@ -24,9 +24,17 @@ import { max, log_softmax } from '../utils/maths.js';
  * @param {(score: number, count: number) => boolean} is_last Called with each score and the number
  * of scores visited so far (including this one). Returns whether this is the last score to visit.
  * @returns {[number, number]} The last visited score, and the number of visited scores with this value.
+ * @throws {Error} If a score is `NaN` or `+Infinity`. `-Infinity` is allowed, for masked tokens.
  * @private
  */
 function find_cutoff(scores, is_last) {
+    // `NaN` would break the order of the heap, and `+Infinity` the probabilities.
+    for (const score of scores) {
+        if (Number.isNaN(score) || score === Infinity) {
+            throw new Error(`Scores must be finite or \`-Infinity\`, but one is ${score}.`);
+        }
+    }
+
     const heap = scores.slice();
     const sift_down = (/** @type {number} */ i, /** @type {number} */ size) => {
         const value = heap[i];
@@ -54,6 +62,38 @@ function find_cutoff(scores, is_last) {
         if (is_last(score, count)) break;
     }
     return [score, ties];
+}
+
+/**
+ * A running sum with Neumaier's compensated summation. Small terms added to a much larger total
+ * are not rounded away, so the result depends much less on the order of the terms.
+ * @private
+ */
+class CompensatedSum {
+    constructor() {
+        this.sum = 0;
+        this.compensation = 0;
+    }
+
+    /**
+     * Adds a term to the sum.
+     * @param {number} term The term to add.
+     */
+    add(term) {
+        const total = this.sum + term;
+        // The low-order bits of the smaller operand that were lost in `total`.
+        if (Math.abs(this.sum) >= Math.abs(term)) {
+            this.compensation += this.sum - total + term;
+        } else {
+            this.compensation += term - total + this.sum;
+        }
+        this.sum = total;
+    }
+
+    /** @returns {number} The sum of the terms added so far. */
+    get value() {
+        return this.sum + this.compensation;
+    }
 }
 
 /**
@@ -795,20 +835,23 @@ export class TopPLogitsWarper extends LogitsWarper {
         for (let i = 0; i < logits.dims[0]; ++i) {
             const batch_logits_data = /** @type {Float32Array} */ (logits[i].data);
 
-            // Normalization terms of the softmax
+            // Normalization terms of the softmax. Both sums are compensated, so that many small
+            // probabilities are not rounded away, and the order of the tokens matters much less.
             const max_logit = max(batch_logits_data)[0];
-            let sum = 0;
+            const total = new CompensatedSum();
             for (let j = 0; j < batch_logits_data.length; ++j) {
-                sum += Math.exp(batch_logits_data[j] - max_logit);
+                total.add(Math.exp(batch_logits_data[j] - max_logit));
             }
 
             // Keep the most probable tokens, until their probabilities add up to `top_p`.
             // The unnormalized mass is added up and divided once: adding up the normalized
             // probabilities would round each of them first (0.1 added eight times is less than 0.8).
-            let mass = 0;
+            const mass = new CompensatedSum();
             let [cutoff, ties] = find_cutoff(batch_logits_data, (score, count) => {
-                mass += Math.exp(score - max_logit);
-                return score === -Infinity || (mass / sum >= this.top_p && count >= this.min_tokens_to_keep);
+                mass.add(Math.exp(score - max_logit));
+                return (
+                    score === -Infinity || (mass.value / total.value >= this.top_p && count >= this.min_tokens_to_keep)
+                );
             });
             if (cutoff === -Infinity) continue; // nothing left to filter
 
@@ -835,7 +878,7 @@ export class TopPLogitsWarper extends LogitsWarper {
 export class TopKLogitsWarper extends LogitsWarper {
     /**
      * Create a `TopKLogitsWarper`.
-     * @param {number} top_k If set to > 0, only the top `top_k` tokens are kept for generation.
+     * @param {number} top_k The number of most likely tokens to keep. Must be a positive integer.
      * @param {Object} options Additional options for the top-k sampling.
      * @param {number} [options.filter_value=-Infinity] All filtered values will be set to this float value.
      * Scores that are already `-Infinity` are left as they are.
@@ -843,7 +886,7 @@ export class TopKLogitsWarper extends LogitsWarper {
      */
     constructor(top_k, { filter_value = -Infinity, min_tokens_to_keep = 1 } = {}) {
         super();
-        if (!Number.isInteger(top_k) || top_k < 0) {
+        if (!Number.isInteger(top_k) || top_k < 1) {
             throw new Error(`\`top_k\` must be a positive integer, but is ${top_k}`);
         }
         if (!Number.isInteger(min_tokens_to_keep) || min_tokens_to_keep < 1) {
