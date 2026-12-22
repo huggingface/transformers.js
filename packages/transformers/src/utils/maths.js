@@ -904,7 +904,7 @@ export class FFT {
  * @param {number} windowSize The window size
  */
 export function medianFilter(data, windowSize) {
-    if (windowSize % 2 === 0 || windowSize <= 0) {
+    if (!Number.isInteger(windowSize) || windowSize % 2 === 0 || windowSize <= 0) {
         throw new Error('Window size must be a positive odd number');
     }
 

@@ -98,6 +98,10 @@ describe("Mathematical operations", () => {
       expect(output).not.toBe(input);
     });
 
+    it("should reject a non-finite window size for a single value", () => {
+      expect(() => medianFilter(Float32Array.of(42), Infinity)).toThrow("Window size must be a positive odd number");
+    });
+
     it("should repeatedly reflect a two-element input", () => {
       expect(medianFilter(Float32Array.of(1, 10), 9)).toEqual(Float32Array.of(1, 10));
     });

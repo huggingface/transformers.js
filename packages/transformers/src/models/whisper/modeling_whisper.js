@@ -404,7 +404,7 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
             logger.warn('Model config has no `median_filter_width`, using default value of 7.');
             median_filter_width = 7;
         }
-        if (median_filter_width % 2 === 0 || median_filter_width <= 0) {
+        if (!Number.isInteger(median_filter_width) || median_filter_width % 2 === 0 || median_filter_width <= 0) {
             throw new Error('Window size must be a positive odd number');
         }
 

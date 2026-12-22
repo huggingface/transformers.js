@@ -27,4 +27,8 @@ describe("Whisper token timestamps", () => {
   it("rejects an even filter width on short inputs", () => {
     expect(() => extractTimestamps(3, 6)).toThrow("Window size must be a positive odd number");
   });
+
+  it("rejects a non-finite filter width on short inputs", () => {
+    expect(() => extractTimestamps(1, Infinity)).toThrow("Window size must be a positive odd number");
+  });
 });
