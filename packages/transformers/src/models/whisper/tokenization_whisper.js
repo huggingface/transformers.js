@@ -548,7 +548,9 @@ export class WhisperTokenizer extends PreTrainedTokenizer {
                 outputs[outputs.length - 1].push(token);
             }
         }
-        outputs = outputs.map((s) => (typeof s === 'string' ? s : super.decode(s, decode_args)));
+        outputs = outputs
+            .filter((s) => s.length > 0) // There may be no tokens next to a timestamp
+            .map((s) => (typeof s === 'string' ? s : super.decode(s, decode_args)));
 
         return outputs.join('');
     }
