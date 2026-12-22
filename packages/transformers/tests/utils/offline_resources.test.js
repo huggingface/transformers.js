@@ -25,7 +25,8 @@ function localTokenizer(response_template, prefix = "<assistant>", specialTokens
   }));
   return new PreTrainedTokenizer(
     {
-      model: { type: "BPE", vocab, merges: [] },
+      // NOTE: Not BPE, since clean_up_tokenization_spaces is ignored for these tokenizers.
+      model: { type: "WordPiece", vocab, unk_token: "\u0000", continuing_subword_prefix: "##", max_input_chars_per_word: 100 },
       pre_tokenizer: { type: "Split", pattern: { String: "" }, behavior: "Isolated", invert: false },
       decoder: { type: "Fuse" },
       post_processor: null,

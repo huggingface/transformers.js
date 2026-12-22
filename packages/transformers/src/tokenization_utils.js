@@ -298,7 +298,16 @@ export class PreTrainedTokenizer
 
         this._tokenizerJSON = tokenizerJSON;
         this._tokenizerConfig = tokenizerConfig;
-        this._tokenizer = new Tokenizer(tokenizerJSON, tokenizerConfig);
+
+        // BPE tokens contain their own spaces, so cleaning up would remove spaces which are part of the text, even
+        // though many configs enable it. The exceptions are tokenizers which add a space after every token (no decoder)
+        // or word (e.g. "</w>" suffix) when decoding. NOTE: Only BPE models have merges.
+        const { model, decoder } = tokenizerJSON;
+        const skip_clean_up = model?.merges && decoder && !model.end_of_word_suffix;
+        this._tokenizer = new Tokenizer(
+            tokenizerJSON,
+            skip_clean_up ? { ...tokenizerConfig, clean_up_tokenization_spaces: false } : tokenizerConfig,
+        );
 
         this.config = tokenizerConfig;
 
@@ -660,7 +669,8 @@ export class PreTrainedTokenizer
      * @param {number[]|bigint[]|Tensor} token_ids List/Tensor of token IDs to decode.
      * @param {Object} [decode_args={}]
      * @param {boolean} [decode_args.skip_special_tokens=false] If true, special tokens are removed from the output string.
-     * @param {boolean} [decode_args.clean_up_tokenization_spaces=true] If true, spaces before punctuation and abbreviated forms are removed.
+     * @param {boolean|null} [decode_args.clean_up_tokenization_spaces=null] If true, spaces before punctuation and abbreviated forms are removed.
+     * If null, BPE tokenizers whose tokens contain their own spaces (e.g. GPT-2 and Llama) are not cleaned up, and other tokenizers use the value in their config (defaulting to `true`).
      *
      * @returns {string} The decoded string.
      * @throws {Error} If `token_ids` is not a non-empty array of integers.
@@ -844,7 +854,7 @@ export class PreTrainedTokenizer
      * @param {Object} decode_args Optional arguments for decoding
      * @param {boolean} [decode_args.skip_special_tokens=false] Whether to skip special tokens during decoding
      * @param {boolean|null} [decode_args.clean_up_tokenization_spaces=null] Whether to clean up tokenization spaces during decoding.
-     * If null, the value is set to `this.decoder.cleanup` if it exists, falling back to `this.clean_up_tokenization_spaces` if it exists, falling back to `true`.
+     * If null, the tokenizer's default is used (see `decode`).
      * @returns {string} The decoded string
      */
     decode_single(token_ids, { skip_special_tokens = false, clean_up_tokenization_spaces = null }) {

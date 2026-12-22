@@ -32,7 +32,7 @@ export const TEST_CONFIG = {
       text: BASE_TEST_STRINGS.PUNCTUATION,
       tokens: ["A", "\u010a", "'ll", "\u0120!!", "to", "?'", "d", "''", "d", "\u0120of", ",", "\u0120can", "'t", "."],
       ids: [50257, 50362, 32, 198, 1183, 37867, 1462, 8348, 67, 7061, 67, 286, 11, 460, 470, 13, 50256],
-      decoded: "<|startoftranscript|><|notimestamps|>A\n'll!!to?'d''d of, can't.<|endoftext|>",
+      decoded: "<|startoftranscript|><|notimestamps|>A\n'll !!to?'d''d of, can't.<|endoftext|>",
     },
     PYTHON_CODE: {
       text: BASE_TEST_STRINGS.PYTHON_CODE,
@@ -234,7 +234,7 @@ export const TEST_CONFIG = {
       text: BASE_TEST_STRINGS.PUNCTUATION,
       tokens: ["A", "\u010a", "'ll", "\u0120!!", "to", "?'", "d", "''", "d", "\u0120of", ",", "\u0120can", "'t", "."],
       ids: [50258, 50259, 50359, 50363, 32, 198, 603, 15138, 1353, 8569, 67, 15025, 67, 295, 11, 393, 380, 13, 50257],
-      decoded: "<|startoftranscript|><|en|><|transcribe|><|notimestamps|>A\n'll!!to?'d''d of, can't.<|endoftext|>",
+      decoded: "<|startoftranscript|><|en|><|transcribe|><|notimestamps|>A\n'll !!to?'d''d of, can't.<|endoftext|>",
     },
     PYTHON_CODE: {
       text: BASE_TEST_STRINGS.PYTHON_CODE,
@@ -391,7 +391,7 @@ export const TEST_CONFIG = {
       text: BASE_TEST_STRINGS.PUNCTUATION,
       tokens: ["\u0120A", "\u010a", "'ll", "\u0120!!", "to", "?'", "d", "''", "d", "\u0120of", ",", "\u0120can", "'t", "."],
       ids: [50258, 50288, 50359, 50363, 316, 198, 603, 15138, 1353, 8569, 67, 15025, 67, 295, 11, 393, 380, 13, 50257],
-      decoded: "<|startoftranscript|><|no|><|transcribe|><|notimestamps|> A\n'll!!to?'d''d of, can't.<|endoftext|>",
+      decoded: "<|startoftranscript|><|no|><|transcribe|><|notimestamps|> A\n'll !!to?'d''d of, can't.<|endoftext|>",
     },
     PYTHON_CODE: {
       text: BASE_TEST_STRINGS.PYTHON_CODE,
@@ -876,7 +876,7 @@ export const CUSTOM_TESTS = () => {
 
         const text = "... and then ...";
         const ids = tokenizer.encode(text, { add_special_tokens: false });
-        expect(ids.map((id) => tokenizer.decode([id]))).toEqual(["...", " and", " then", "..."]);
+        expect(ids.map((id) => tokenizer.decode([id]))).toEqual(["...", " and", " then", " ..."]);
 
         const model_outputs = [
           {
@@ -892,13 +892,13 @@ export const CUSTOM_TESTS = () => {
             force_full_sequences: false,
           });
         const target = [
-          "... and then...",
+          "... and then ...",
           {
             chunks: [
               { text: "...", timestamp: [0, 0.02] },
               { text: " and", timestamp: [1, 2] },
               { text: " then", timestamp: [2, 3] },
-              { text: "...", timestamp: [3, 3.02] },
+              { text: " ...", timestamp: [3, 3.02] },
             ],
           },
         ];

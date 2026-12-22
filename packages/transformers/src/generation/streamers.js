@@ -20,18 +20,47 @@
  * @module generation/streamers
  */
 
-import { mergeArrays } from '../utils/core.js';
 import { apis } from '../env.js';
 
-const is_chinese_char = (cp) =>
-    (cp >= 0x4e00 && cp <= 0x9fff) ||
-    (cp >= 0x3400 && cp <= 0x4dbf) ||
-    (cp >= 0x20000 && cp <= 0x2a6df) ||
-    (cp >= 0x2a700 && cp <= 0x2b73f) ||
-    (cp >= 0x2b740 && cp <= 0x2b81f) ||
-    (cp >= 0x2b820 && cp <= 0x2ceaf) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0x2f800 && cp <= 0x2fa1f);
+/**
+ * Incremental decoding for tokenizers whose decoder has no native `decode_stream` (e.g. Llama 2 and Gemma).
+ * Re-decodes only the tokens since the last piece of text, which provide the context for the next one.
+ * Clean-up is disabled, since it can alter text which has already been streamed.
+ * Adapted from `DecodeStream` in https://github.com/huggingface/tokenizers.
+ */
+class FallbackDecodeStream {
+    /**
+     * @param {import('../tokenization_utils.js').PreTrainedTokenizer} tokenizer
+     * @param {Object} decode_kwargs
+     */
+    constructor(tokenizer, decode_kwargs) {
+        this.tokenizer = tokenizer;
+        this.decode_kwargs = { ...decode_kwargs, clean_up_tokenization_spaces: false };
+
+        /** @type {bigint[]} */
+        this.ids = [];
+        this.prefix = ''; // Text of `ids` which has already been returned
+        this.prefix_index = 0; // Number of `ids` which produced `prefix`
+    }
+
+    /** @param {bigint[]} ids */
+    step(ids) {
+        this.ids = this.ids.concat(ids);
+        const text = this.tokenizer.decode(this.ids, this.decode_kwargs);
+        // A trailing replacement character means that the last character may still be incomplete.
+        if (text.length <= this.prefix.length || text.endsWith('\uFFFD')) return '';
+
+        const delta = text.slice(this.prefix.length);
+        this.ids = this.ids.slice(this.prefix_index);
+        this.prefix = this.tokenizer.decode(this.ids, this.decode_kwargs);
+        this.prefix_index = this.ids.length;
+        return delta;
+    }
+
+    finish() {
+        return this.tokenizer.decode(this.ids, this.decode_kwargs).slice(this.prefix.length);
+    }
+}
 
 /**
  * Abstract base class for output streamers.
@@ -56,7 +85,8 @@ export class BaseStreamer {
 const stdout_write = apis.IS_PROCESS_AVAILABLE ? (x) => process.stdout.write(x) : (x) => console.log(x);
 
 /**
- * Simple text streamer that prints the token(s) to stdout as soon as entire words are formed.
+ * Simple text streamer that prints the token(s) to stdout as soon as they are decoded.
+ * Characters split across multiple tokens are only printed once complete.
  */
 export class TextStreamer extends BaseStreamer {
     /**
@@ -88,16 +118,13 @@ export class TextStreamer extends BaseStreamer {
         this.decode_kwargs = { skip_special_tokens, ...decode_kwargs, ...kwargs };
 
         // variables used in the streaming process
-        this.token_cache = [];
-        this.print_len = 0;
+        /** @type {{ step(ids: bigint[]): string, finish(): string }|null} */
+        this.decode_stream = null;
         this.next_tokens_are_prompt = true;
-
-        // Track special token IDs for special handling during streaming.
-        this.special_ids = new Set(this.tokenizer.all_special_ids.map(BigInt));
     }
 
     /**
-     * Receives tokens, decodes them, and prints them to stdout as soon as they form entire words.
+     * Receives tokens, decodes them, and prints them to stdout as soon as they are decoded.
      * @param {bigint[][]} value
      */
     put(value) {
@@ -114,63 +141,20 @@ export class TextStreamer extends BaseStreamer {
         const tokens = value[0];
         this.token_callback_function?.(tokens);
 
-        // Handle special tokens: flush any existing text, then print or skip them
-        if (tokens.length === 1 && this.special_ids.has(tokens[0])) {
-            if (this.decode_kwargs.skip_special_tokens) return;
-
-            // Flush any existing cached text first
-            if (this.token_cache.length > 0) {
-                const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
-                const printable_text = text.slice(this.print_len);
-                this.on_finalized_text(printable_text, false);
-                this.token_cache = [];
-                this.print_len = 0;
-            }
-            // Print the special token immediately
-            const special_text = this.tokenizer.decode(tokens, this.decode_kwargs);
-            this.on_finalized_text(special_text, false);
-            return;
-        }
-
-        // Add the new token to the cache and decodes the entire thing.
-        this.token_cache = mergeArrays(this.token_cache, tokens);
-        const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
-
-        let printable_text;
-        if (is_prompt || text.endsWith('\n')) {
-            // After the symbol for a new line, we flush the cache.
-            printable_text = text.slice(this.print_len);
-            this.token_cache = [];
-            this.print_len = 0;
-        } else if (text.length > 0 && is_chinese_char(text.charCodeAt(text.length - 1))) {
-            // If the last token is a CJK character, we print the characters.
-            printable_text = text.slice(this.print_len);
-            this.print_len += printable_text.length;
-        } else {
-            // Otherwise, prints until the last space char (simple heuristic to avoid printing incomplete words,
-            // which may change with the subsequent token -- there are probably smarter ways to do this!)
-            printable_text = text.slice(this.print_len, text.lastIndexOf(' ') + 1);
-            this.print_len += printable_text.length;
-        }
-
-        this.on_finalized_text(printable_text, false);
+        this.decode_stream ??=
+            this.tokenizer._tokenizer.decode_stream(this.decode_kwargs) ??
+            new FallbackDecodeStream(this.tokenizer, this.decode_kwargs);
+        this.on_finalized_text(this.decode_stream.step(tokens), false);
     }
 
     /**
-     * Flushes any remaining cache and prints a newline to stdout.
+     * Prints any remaining text, followed by a newline when printing to stdout.
      */
     end() {
-        let printable_text;
-        if (this.token_cache.length > 0) {
-            const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
-            printable_text = text.slice(this.print_len);
-            this.token_cache = [];
-            this.print_len = 0;
-        } else {
-            printable_text = '';
-        }
+        const text = this.decode_stream?.finish() ?? '';
+        this.decode_stream = null;
         this.next_tokens_are_prompt = true;
-        this.on_finalized_text(printable_text, true);
+        this.on_finalized_text(text, true);
     }
 
     /**
