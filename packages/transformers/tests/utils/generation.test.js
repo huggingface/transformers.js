@@ -293,7 +293,7 @@ describe("Streamers", () => {
       }
       streamer.end();
 
-      expect(chunks).toEqual(["hello", "hello", " hello", "hello", "\n", "hello", "<s>", "hello"]);
+      expect(chunks).toEqual(["hello", "hello", " hello", "hello", "\nhello", "<s>", "hello"]);
     });
 
     it("special tokens are skipped with skip_special_tokens: true", async () => {
@@ -306,7 +306,7 @@ describe("Streamers", () => {
       }
       streamer.end();
 
-      expect(chunks).toEqual(["hello", "hello", " hello", "hello", "\n", "hello", "hello"]);
+      expect(chunks).toEqual(["hello", "hello", " hello", "hello", "\nhello", "hello"]);
     });
 
     afterAll(async () => {
@@ -421,23 +421,13 @@ describe("Streamers", () => {
   });
 
   describe("incremental decoding", () => {
-    const stream = (tokenizer, ids, options = {}) => {
-      const chunks = [];
-      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (x) => chunks.push(x), ...options });
-      streamer.put([[0n]]); // prompt (skipped)
-      for (const id of ids) {
-        streamer.put([[BigInt(id)]]);
-      }
-      const num_chunks = chunks.length;
-      streamer.end();
-      return { chunks, before_end: chunks.slice(0, num_chunks).join("") };
-    };
+    const LLAMA = "hf-internal-testing/tiny-random-LlamaForCausalLM";
 
     // Tokenizers with and without support for `decode_stream` in tokenizers.js
     const MODELS = [
       ["ByteLevel", "Xenova/gpt2"],
       ["Metaspace", "Xenova/t5-small"],
-      ["Sequence", "hf-internal-testing/tiny-random-LlamaForCausalLM"],
+      ["Sequence", LLAMA],
       // NOTE: WordPiece tokenizers are rarely used for text generation, but their decoder joins tokens differently.
       ["WordPiece", "Xenova/bert-base-uncased"],
     ];
@@ -447,69 +437,122 @@ describe("Streamers", () => {
       indentation: "def f(x):\n    if x:\n        return 1\n",
     };
 
+    const stream = (tokenizer, rows, decode_kwargs = {}) => {
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (x) => chunks.push(x), decode_kwargs });
+      streamer.put([[0n]]); // prompt (skipped)
+      for (const ids of rows) {
+        streamer.put([ids.map(BigInt)]);
+      }
+      const num_chunks = chunks.length;
+      streamer.end();
+      return { chunks, before_end: chunks.slice(0, num_chunks).join("") };
+    };
+    const one_by_one = (ids) => ids.map((id) => [id]);
+
+    /** Check that the text matches `decode`, and return what was printed before the end of the stream. */
+    const expect_to_match_decode = (tokenizer, ids, decode_kwargs = {}) => {
+      const target = tokenizer.decode(ids, { skip_special_tokens: true, ...decode_kwargs });
+      expect(stream(tokenizer, [ids], decode_kwargs).chunks.join("")).toBe(target);
+
+      const { chunks, before_end } = stream(tokenizer, one_by_one(ids), decode_kwargs);
+      expect(chunks.join("")).toBe(target);
+      return before_end;
+    };
+
     describe.each(MODELS)("%s", (_, model_id) => {
       it.each(Object.entries(TEXTS))(
         "matches decode (%s)",
         async (_, text) => {
           const tokenizer = await AutoTokenizer.from_pretrained(model_id);
-          const ids = tokenizer.encode(text, { add_special_tokens: false });
-          const { chunks } = stream(tokenizer, ids);
-          expect(chunks.join("")).toBe(tokenizer.decode(ids, { skip_special_tokens: true }));
+          expect_to_match_decode(tokenizer, tokenizer.encode(text, { add_special_tokens: false }));
         },
         MAX_TEST_EXECUTION_TIME,
       );
     });
 
-    it.each(MODELS.filter(([name]) => name === "ByteLevel" || name === "Sequence"))(
+    it.each(["Xenova/gpt2", LLAMA])(
       "only prints complete characters, without waiting for a space (%s)",
-      async (_, model_id) => {
+      async (model_id) => {
         const tokenizer = await AutoTokenizer.from_pretrained(model_id);
         const text = "😀🎉👩‍👩‍👧これはテストです。ภาษาไทย";
-        const { chunks, before_end } = stream(tokenizer, tokenizer.encode(text, { add_special_tokens: false }));
+        const { chunks, before_end } = stream(tokenizer, one_by_one(tokenizer.encode(text, { add_special_tokens: false })));
         expect(chunks.length).toBeGreaterThan(10);
-        expect(chunks.filter((x) => x.includes("\uFFFD"))).toEqual([]);
         expect(before_end).toBe(text);
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
-    it.each(["Xenova/gpt2", "onnx-community/gemma-4-E2B-it-ONNX"])(
-      "keeps spaces before quotes and punctuation (%s)",
-      async (model_id) => {
-        const tokenizer = await AutoTokenizer.from_pretrained(model_id);
-        const text = "He said 'so what' ! x = [1 , 2]";
-        const { chunks } = stream(tokenizer, tokenizer.encode(text, { add_special_tokens: false }));
-        expect(chunks.join("")).toBe(text);
+    const EMOJI = [243, 162, 155, 131]; // "😀" as byte tokens
+    const clean_up = { clean_up_tokenization_spaces: true };
+    // [name, ids, decode_kwargs, text which must be printed before the end of the stream]
+    it.each([
+      // An invalid byte replaces all consecutive bytes, including those which formed a complete character.
+      ["incomplete character", [15043, ...EMOJI.slice(0, 3)], {}, "Hello"],
+      ["incomplete character after a complete one", [15043, ...EMOJI, ...EMOJI.slice(0, 3)], {}, "Hello"],
+      ["incomplete character followed by text", [15043, ...EMOJI, 243, 15043], {}, "Hello\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD Hello"],
+      ["skipped token inside a character", [15043, 243, 162, 2, 155, 131, 15043], {}, "Hello😀 Hello"],
+      ["special token inside a character", [15043, 243, 162, 2, 155, 131, 15043], { skip_special_tokens: false }, "Hello\uFFFD\uFFFD</s>\uFFFD\uFFFD Hello"],
+
+      // Explicitly enabled clean-up
+      ["period", [15043, 869], clean_up, "Hello."],
+      ["padding before a contraction", [1827, ...Array(16).fill(29871), 29915, 29871, 29879], clean_up, "say" + " ".repeat(14) + "'s"],
+      ["'ve contraction", [940, 29871, 29915, 29894, 29872], clean_up, "He"],
+      ["'re contraction", [940, 29871, 29915, 29878, 29872], clean_up, "He"],
+      ["n't contraction", [896, 302, 29915, 29873], clean_up, "theyn't"],
+      ["not a contraction", [980, 302, 29915, 342], clean_up, "il n'est"],
+    ])(
+      "matches decode (%s)",
+      async (_, ids, decode_kwargs, before_end) => {
+        const tokenizer = await AutoTokenizer.from_pretrained(LLAMA);
+        expect(expect_to_match_decode(tokenizer, ids, decode_kwargs)).toBe(before_end);
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
     it(
-      "prints an incomplete character at the end of the stream",
+      "matches decode (Whisper timestamps)",
       async () => {
-        const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
-        const ids = tokenizer.encode("a 🦙", { add_special_tokens: false }).slice(0, -1);
-        const { chunks, before_end } = stream(tokenizer, ids);
-        expect(before_end).toBe("a ");
-        expect(chunks.join("")).toBe(tokenizer.decode(ids));
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        const decode_kwargs = { decode_with_timestamps: true, time_precision: 0.5 };
+        expect(expect_to_match_decode(tokenizer, [1000, 50368, 1000], decode_kwargs)).toBe("ale<|2.50|>ale");
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it.each(["decode", "decode_single"])(
+      "respects a custom tokenizer %s",
+      async (method) => {
+        const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+        const original = tokenizer[method];
+        tokenizer[method] = function (...args) {
+          return original.apply(this, args).toUpperCase();
+        };
+        const { before_end } = stream(tokenizer, one_by_one(tokenizer.encode("hello world")));
+        expect(before_end).toBe("HELLO WORLD");
       },
       MAX_TEST_EXECUTION_TIME,
     );
 
     it(
-      "only decodes recent tokens",
+      "total work is proportional to the number of tokens",
       async () => {
-        const tokenizer = await AutoTokenizer.from_pretrained("hf-internal-testing/tiny-random-LlamaForCausalLM");
-        const ids = tokenizer.encode("The quick brown fox jumps over the lazy dog. ".repeat(20), { add_special_tokens: false });
-
-        const lengths = [];
+        const tokenizer = await AutoTokenizer.from_pretrained(LLAMA);
         const decode = tokenizer._tokenizer.decode;
+        let total;
         tokenizer._tokenizer.decode = function (token_ids, ...args) {
-          lengths.push(token_ids.length);
+          total += token_ids.length;
           return decode.call(this, token_ids, ...args);
         };
-        stream(tokenizer, ids);
-        expect(Math.max(...lengths)).toBeLessThan(5);
+
+        const text = tokenizer.encode("The quick brown fox jumps over the lazy dog. ".repeat(20), { add_special_tokens: false });
+        const eos = Array(256).fill(tokenizer.eos_token_id); // skipped
+        const bytes = Array(64).fill(EMOJI).flat();
+        for (const ids of [text, eos, bytes]) {
+          total = 0;
+          stream(tokenizer, one_by_one([...text.slice(0, 2), ...ids]));
+          expect(total).toBeLessThan(6 * (ids.length + 2));
+        }
       },
       MAX_TEST_EXECUTION_TIME,
     );
