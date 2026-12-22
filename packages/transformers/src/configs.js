@@ -154,6 +154,7 @@ function getNormalizedConfig(config) {
         case 'phi3':
         case 'phi3_v':
         case 'llava_qwen2':
+        case 'gradium_phonon_tts':
             mapping['num_heads'] = 'num_key_value_heads';
             mapping['num_layers'] = 'num_hidden_layers';
             mapping['hidden_size'] = 'hidden_size';
@@ -353,7 +354,12 @@ export function getCacheNames(config, options) {
     /** @type {Set<string>} */
     const names = new Set();
 
-    if (['lfm2', 'lfm2_moe', 'lfm3'].includes(config.model_type)) {
+    if (config.model_type === 'gradium_phonon_tts') {
+        const flow_names = getKeyValueNames(config, { prefix: pkv_prefix });
+        flow_names.add(`${pkv_prefix}.audio_latents`);
+        if (pkv_prefix === 'present') flow_names.add('audio_latents');
+        return flow_names;
+    } else if (['lfm2', 'lfm2_moe', 'lfm3'].includes(config.model_type)) {
         const { layer_types } = /** @type {any} */ (config);
         for (let i = 0; i < layer_types.length; ++i) {
             if (layer_types[i] === 'full_attention' || layer_types[i] === 'sliding_attention') {
@@ -533,7 +539,14 @@ export class PretrainedConfig {
      */
     static async from_pretrained(
         pretrained_model_name_or_path,
-        { progress_callback = null, config = null, cache_dir = null, local_files_only = false, revision = 'main' } = {},
+        {
+            progress_callback = null,
+            config = null,
+            cache_dir = null,
+            local_files_only = false,
+            revision = 'main',
+            env: sessionEnv = {},
+        } = {},
     ) {
         if (config && !(config instanceof PretrainedConfig)) {
             config = new PretrainedConfig(config);
@@ -547,6 +560,7 @@ export class PretrainedConfig {
                 cache_dir,
                 local_files_only,
                 revision,
+                env: sessionEnv,
             }));
         return new this(data);
     }

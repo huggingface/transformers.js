@@ -1,3 +1,4 @@
+import { isRecord } from './utils';
 import type { ConstraintState, JSONSchema } from './types';
 
 type Schema = boolean | Record<string, unknown>;
@@ -1846,8 +1847,4 @@ function isHex(byte: number): boolean {
 
 function isSchema(value: unknown): value is Schema {
     return typeof value === 'boolean' || isRecord(value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

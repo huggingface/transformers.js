@@ -433,7 +433,7 @@ function typedefRenderInfo(td, ctx) {
 
 // ---------- type rendering ----------
 
-const GENERIC_WRAPPERS = /^(Promise|Array|Record|Map|Set|Iterable|AsyncIterable|Partial|Readonly)<(.+)>$/;
+const GENERIC_WRAPPERS = /^(Promise|Array|Record|Map|Set|Iterable|AsyncIterable|Partial|Readonly|Omit|Pick)<(.+)>$/;
 const NAMED_GENERIC = /^([A-Za-z_$][\w$.]*)<(.+)>$/;
 const SIMPLE_NAME = new RegExp(`^[A-Za-z_$][\\w$.]*$`);
 const INDEXED_NAME = /^([A-Za-z_$][\w$.]*)\[[^\]]+\]$/;
