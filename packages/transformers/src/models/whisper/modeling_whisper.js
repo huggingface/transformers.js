@@ -9,9 +9,18 @@ import {
     WhisperTimeStampLogitsProcessor,
 } from '../../generation/logits_process.js';
 import { medianFilter, dynamic_time_warping } from '../../utils/maths.js';
-import { mergeArrays } from '../../utils/core.js';
 import { ModelOutput } from '../modeling_outputs.js';
 import { logger } from '../../utils/logger.js';
+
+/**
+ * Encoder frames for `num_mel_frames` frames of input features: the encoder halves them, rounding down
+ * like Python's `num_frames // 2`, but never to 0, since a single mel frame is still audio.
+ * @param {number} num_mel_frames
+ * @returns {number}
+ */
+function encoder_frames(num_mel_frames) {
+    return Math.max(Math.floor(num_mel_frames / 2), 1);
+}
 
 export class WhisperPreTrainedModel extends PreTrainedModel {
     requires_attention_mask = false;
@@ -177,7 +186,7 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                 // @ts-expect-error TS2345
                 outputs,
                 generation_config.alignment_heads,
-                generation_config.num_frames,
+                generation_config.num_frames == null ? null : encoder_frames(generation_config.num_frames),
                 0.02,
                 init_tokens.length,
             );
@@ -202,6 +211,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
         // input_features shape: [batch=1, n_mels, total_frames]
         const input_features = inputs;
         const total_frames = input_features.dims[2];
+        // The features are padded to 30 s; the pipeline passes the length of the audio itself.
+        const content_frames = Math.min(generation_config.num_frames ?? total_frames, total_frames);
 
         // The encoder downsamples by input_stride (=2 for whisper), so:
         //   num_segment_frames = input_stride * max_source_positions = 3000 mel frames per segment
@@ -215,7 +226,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
         const allTokens = [];
         const allTokenTimestamps = [];
 
-        while (seek < total_frames) {
+        // Stop at the end of the audio: a pass over nothing but padding has nothing to transcribe or align.
+        while (seek < content_frames) {
             // Slice input features for this segment
             const seek_end = Math.min(seek + num_segment_frames, total_frames);
             const segment_input = input_features.slice(null, null, [seek, seek_end]);
@@ -265,7 +277,8 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                 outputs['token_timestamps'] = this._extract_token_timestamps(
                     outputs,
                     generation_config.alignment_heads,
-                    Math.floor((seek_end - seek) / input_stride),
+                    // Only the audio itself, not the padding that fills the segment up to 30 s
+                    encoder_frames(Math.min(seek_end, content_frames) - seek),
                     0.02,
                     init_tokens.length,
                 );
@@ -391,6 +404,9 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                     'This is most likely because the model was not exported with `output_attentions=True`.',
             );
         }
+        if (num_frames != null && num_frames < 1) {
+            throw new Error(`\`num_frames\` must be at least 1 (got ${num_frames}).`);
+        }
         if (num_frames == null) {
             logger.warn(
                 '`num_frames` has not been set, meaning the entire audio will be analyzed. ' +
@@ -427,7 +443,7 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                         `Layer index ${l} is out of bounds for cross attentions (length ${cross_attentions.length}).`,
                     );
                 }
-                return num_frames
+                return num_frames != null
                     ? cross_attentions[l].slice(null, h, null, [0, num_frames])
                     : cross_attentions[l].slice(null, h);
             }),
@@ -453,16 +469,21 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
                         cTensorData[d] = (cTensorData[d] - meanTensorData[d]) / stdTensorData[d];
                     }
 
-                    // Apply median filter.
-                    cTensorData.set(medianFilter(cTensorData, median_filter_width));
+                    // Apply median filter, unless the row is too short to reflect at its edges (as in Python).
+                    if (cTensorData.length > Math.floor(median_filter_width / 2)) {
+                        cTensorData.set(medianFilter(cTensorData, median_filter_width));
+                    }
                 }
             }
         }
 
-        // Skip decoder_input_ids in the cross-attention weights
+        // Skip the cross-attention rows of the decoder_input_ids, except the last one: row `i` is
+        // computed while predicting token `i + 1`, so the last prompt row belongs to the first
+        // generated token (as in openai/whisper's timing.py).
+        const num_skipped_rows = Math.max(num_input_ids - 1, 0);
         const croppedWeights =
-            num_input_ids > 0
-                ? smoothedWeights.slice(null, null, [num_input_ids, smoothedWeights.dims[2]], null)
+            num_skipped_rows > 0
+                ? smoothedWeights.slice(null, null, [num_skipped_rows, smoothedWeights.dims[2]], null)
                 : smoothedWeights;
 
         // Average the different cross-attention heads.
@@ -480,31 +501,61 @@ export class WhisperForConditionalGeneration extends WhisperPreTrainedModel {
         for (let batch_idx = 0; batch_idx < timestampsShape[0]; ++batch_idx) {
             // NOTE: Since we run only one batch at a time, we can squeeze to get the same dimensions
             // as the python implementation
-            const matrix = batchedMatrices[batch_idx].neg().squeeze_(0);
-            const [text_indices, time_indices] = dynamic_time_warping(matrix.tolist());
+            const matrix = batchedMatrices[batch_idx].neg().squeeze_(0).tolist();
+            const [text_indices, time_indices] = dynamic_time_warping(matrix);
 
-            const diffs = Array.from(
-                { length: text_indices.length - 1 },
-                (v, i) => text_indices[i + 1] - text_indices[i],
-            );
-            const jumps = mergeArrays([1], diffs).map((x) => !!x); // convert to boolean
+            // DTW gives each row a run of frames, and a row starts where the previous one ends.
+            // Taken as the token's start, that is early, and after a pause it is inside the pause
+            // (for the first row, always frame 0). Within its run, a row's attention peaks where its
+            // token starts. So a row starts:
+            // - `max_lead` before the strongest `peak_window` frames of its run, but
+            // - no earlier than the run itself, and
+            // - no earlier than the next row's start minus `max_rows` median run lengths, for models
+            //   whose attention for a word after a pause peaks inside the pause.
+            // The constants come from an evaluation against forced alignments (Montreal Forced Aligner, MMS):
+            // https://gist.github.com/emilbruckner/f4089f4fbd94ab6fbade28324b4f527b
+            const max_lead = Math.round(0.2 / time_precision); // frames
+            const peak_window = 5; // frames on each side
+            const max_rows = 2;
 
-            const jump_times = [];
-            for (let i = 0; i < jumps.length; ++i) {
-                if (jumps[i]) {
-                    // NOTE: No point in rounding here, since we set to Float32Array later
-                    jump_times.push(time_indices[i] * time_precision);
+            const num_rows = matrix.length;
+            const run_start = new Array(num_rows).fill(-1);
+            const run_end = new Array(num_rows).fill(-1);
+            for (let i = 0; i < text_indices.length; ++i) {
+                const row = text_indices[i];
+                if (run_start[row] < 0) run_start[row] = time_indices[i];
+                run_end[row] = time_indices[i];
+            }
+            const run_lengths = run_start.map((start, row) => run_end[row] - start + 1).sort((a, b) => a - b);
+            const median_run = run_lengths[num_rows >> 1];
+
+            const row_times = [];
+            for (let row = 0; row < num_rows; ++row) {
+                const start = run_start[row];
+                const end = run_end[row];
+                // Strongest stretch of the run (negated attention: lower is stronger)
+                let peak = start;
+                let best = Infinity;
+                for (let j = start; j <= end; ++j) {
+                    let sum = 0;
+                    const lo = Math.max(start, j - peak_window);
+                    const hi = Math.min(end, j + peak_window);
+                    for (let k = lo; k <= hi; ++k) sum += matrix[row][k];
+                    if (sum / (hi - lo + 1) < best) {
+                        best = sum / (hi - lo + 1);
+                        peak = j;
+                    }
                 }
+                const next_start = row + 1 < num_rows ? run_start[row + 1] : end + 1;
+                const frame = Math.max(start, peak - max_lead, next_start - max_rows * median_run);
+                // NOTE: No point in rounding here, since we set to Float32Array later
+                row_times.push(Math.max(frame * time_precision, row_times.at(-1) ?? 0));
             }
 
-            // Pad with num_input_ids zeros at the start (for prefix tokens),
-            // then DTW jump_times, then duplicate last value (for eos token)
-            const padded = new Array(num_input_ids).fill(0);
-            padded.push(...jump_times);
-            if (jump_times.length > 0) {
-                padded.push(jump_times.at(-1));
-            }
-            timestamps[batch_idx].data.set(padded);
+            // Prompt tokens get 0; each generated token gets the time of the row that predicted it.
+            const padded = new Array(num_skipped_rows + 1).fill(0);
+            padded.push(...row_times);
+            timestamps[batch_idx].data.set(padded.slice(0, timestampsShape[1]));
         }
 
         return timestamps;
