@@ -1,16 +1,36 @@
 /**
- * Greedy CTC collapse. Repeated ids are merged, and the blank is dropped.
- * A blank between two copies of the same id keeps both. Decoding with
- * `skip_special_tokens` first removes the blank (the pad token) before that
- * merge, which deletes doubled letters.
+ * Greedy CTC decode. Consecutive repeats are merged, the blank is dropped,
+ * and the remaining ids are decoded. The tokenizer itself also merges
+ * consecutive identical ids, so a doubled letter that survived the blank
+ * is decoded in separate runs.
+ * @param {{ pad_token_id?: number|bigint|null, decode: (ids: *, args?: object) => string }} tokenizer
  * @param {Array<number|bigint>} ids Argmax token ids, one per frame.
- * @param {number|bigint|null|undefined} blankId Blank id, usually `pad_token_id`.
- * @returns {Array<number|bigint>} Ids ready to decode.
+ * @param {object} [decode_args] Arguments forwarded to `tokenizer.decode`.
+ * @returns {string} Decoded text. All-blank input returns an empty string.
  */
-export function collapseCtcRepeats(ids, blankId) {
-    if (blankId == null) {
-        return ids;
+export function decodeCtc(tokenizer, ids, decode_args = {}) {
+    const collapsed = [];
+    for (const id of ids) {
+        if (collapsed.length === 0 || collapsed[collapsed.length - 1] != id) {
+            collapsed.push(id);
+        }
     }
-    // != so a numeric pad id still matches a bigint id.
-    return ids.filter((id, i) => id != blankId && id != ids[i - 1]);
+    const blankId = tokenizer.pad_token_id;
+    const kept = blankId == null ? collapsed : collapsed.filter((id) => id != blankId);
+    if (kept.length === 0) {
+        return '';
+    }
+
+    let text = '';
+    let run = [kept[0]];
+    for (let i = 1; i < kept.length; ++i) {
+        if (kept[i] == kept[i - 1]) {
+            text += tokenizer.decode(run, decode_args);
+            run = [kept[i]];
+        } else {
+            run.push(kept[i]);
+        }
+    }
+    text += tokenizer.decode(run, decode_args);
+    return text;
 }
