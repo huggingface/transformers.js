@@ -57,7 +57,7 @@
   "homepage": "https://github.com/huggingface/transformers.js#readme",
   "dependencies": {
     "@huggingface/jinja": "^0.5.13",
-    "@huggingface/tokenizers": "^0.2.0",
+    "@huggingface/tokenizers": "^0.3.0",
     "onnxruntime-node": "1.31.1",
     "onnxruntime-web": "1.31.1",
     "sharp": "^0.35.6"
