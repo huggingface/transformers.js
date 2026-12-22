@@ -418,7 +418,13 @@ export function getCacheNames(config, options) {
         return names;
     } else if (config.model_type === 'nanbeige') {
         const c = /** @type {any} */ (config);
-        const num_kv_layers = c.num_hidden_layers * (c.num_loops ?? 1);
+        // Matches upstream NanbeigeModel._get_num_loops: non-empty loop_loss_weights overrides num_loops.
+        const raw_loops =
+            Array.isArray(c.loop_loss_weights) && c.loop_loss_weights.length > 0
+                ? c.loop_loss_weights.length + 1
+                : c.num_loops;
+        const num_loops = Number.isInteger(raw_loops) && raw_loops >= 1 ? raw_loops : 1;
+        const num_kv_layers = c.num_hidden_layers * num_loops;
         for (let i = 0; i < num_kv_layers; ++i) {
             names.add(`${pkv_prefix}.${i}.key`);
             names.add(`${pkv_prefix}.${i}.value`);
