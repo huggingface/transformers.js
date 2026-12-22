@@ -21,45 +21,113 @@
  */
 
 import { apis } from '../env.js';
+import { PreTrainedTokenizer } from '../tokenization_utils.js';
+
+// Byte tokens (e.g. "<0xF0>") of tokenizers with a `ByteFallback` decoder.
+const BYTE_TOKEN_REGEX = /^<0x[0-9A-Fa-f]{2}>$/;
+
+// The end of the text, if clean-up may still change it: a space, followed only by characters which can occur before the
+// last character of a pattern below (or nothing, if there is no such space).
+const UNSETTLED_REGEX = /(?: [ 'nver]*)?$/;
 
 /**
- * Incremental decoding for tokenizers whose decoder has no native `decode_stream` (e.g. Llama 2 and Gemma).
- * Re-decodes only the tokens since the last piece of text, which provide the context for the next one.
- * Clean-up is disabled, since it can alter text which has already been streamed.
+ * Same as `clean_up_tokenization` in tokenizers.js, which is not exported.
+ * @param {string} text
+ */
+const clean_up_tokenization = (text) =>
+    text
+        .replace(/ ([.?!,])/g, '$1')
+        .replace(/ ' /g, "'")
+        .replace(/ (n't|'(?:m|s|ve|re))/g, '$1');
+
+/**
+ * Incremental version of `tokenizer.decode`, for when tokenizers.js has no native `decode_stream` (e.g. Llama 2 and Gemma)
+ * or when it can't be used (e.g. Whisper, which overrides `decode`). The pieces of text always join to the decoded text.
+ *
+ * Only decodes the tokens since the last piece of text, which provide the context for the next one.
  * Adapted from `DecodeStream` in https://github.com/huggingface/tokenizers.
  */
 class FallbackDecodeStream {
     /**
-     * @param {import('../tokenization_utils.js').PreTrainedTokenizer} tokenizer
+     * @param {PreTrainedTokenizer} tokenizer
      * @param {Object} decode_kwargs
      */
     constructor(tokenizer, decode_kwargs) {
         this.tokenizer = tokenizer;
+        this.skipped_ids = new Set(decode_kwargs.skip_special_tokens ? tokenizer.all_special_ids : []);
+
+        // Clean-up can span multiple pieces of text, so it is applied separately.
+        this.clean_up =
+            decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
         this.decode_kwargs = { ...decode_kwargs, clean_up_tokenization_spaces: false };
 
         /** @type {bigint[]} */
-        this.ids = [];
-        this.prefix = ''; // Text of `ids` which has already been returned
-        this.prefix_index = 0; // Number of `ids` which produced `prefix`
+        this.context_ids = []; // Tokens which produced the last piece of text
+        this.context = ''; // Text of `context_ids`
+        /** @type {bigint[]} */
+        this.pending_ids = []; // Tokens received since then
+        this.unsettled = ''; // Decoded text which clean-up may still change
     }
 
     /** @param {bigint[]} ids */
     step(ids) {
-        this.ids = this.ids.concat(ids);
-        const text = this.tokenizer.decode(this.ids, this.decode_kwargs);
-        // A trailing replacement character means that the last character may still be incomplete.
-        if (text.length <= this.prefix.length || text.endsWith('\uFFFD')) return '';
+        const new_ids = ids.filter((id) => !this.skipped_ids.has(Number(id)));
+        if (new_ids.length === 0) return '';
+        this.pending_ids = this.pending_ids.concat(new_ids);
 
-        const delta = text.slice(this.prefix.length);
-        this.ids = this.ids.slice(this.prefix_index);
-        this.prefix = this.tokenizer.decode(this.ids, this.decode_kwargs);
-        this.prefix_index = this.ids.length;
-        return delta;
+        // Consecutive byte tokens are decoded together, and an invalid one replaces all of them (even those which formed
+        // complete characters), so wait for the last one.
+        const last_token = this.tokenizer._tokenizer.id_to_token(Number(new_ids.at(-1)));
+        if (BYTE_TOKEN_REGEX.test(last_token)) return '';
+
+        const text = this.decode_pending();
+        // A trailing replacement character means that the last character may still be incomplete.
+        if (text === '' || text.endsWith('\uFFFD')) return '';
+
+        this.context_ids = this.pending_ids;
+        this.context = this.tokenizer.decode(this.context_ids, this.decode_kwargs);
+        this.pending_ids = [];
+        return this.settle(text);
     }
 
     finish() {
-        return this.tokenizer.decode(this.ids, this.decode_kwargs).slice(this.prefix.length);
+        const text = this.pending_ids.length > 0 ? this.decode_pending() : '';
+        return this.settle(text, true);
     }
+
+    decode_pending() {
+        const ids = this.context_ids.concat(this.pending_ids);
+        return this.tokenizer.decode(ids, this.decode_kwargs).slice(this.context.length);
+    }
+
+    /**
+     * Clean up the text (if enabled), and hold back the end of it if later text can still affect it.
+     * @param {string} text
+     * @param {boolean} [final=false]
+     */
+    settle(text, final = false) {
+        if (!this.clean_up) return text;
+
+        text = this.unsettled + text;
+        const end = final ? text.length : text.search(UNSETTLED_REGEX);
+        this.unsettled = text.slice(end);
+        return clean_up_tokenization(text.slice(0, end));
+    }
+}
+
+/**
+ * @param {PreTrainedTokenizer} tokenizer
+ * @param {Object} decode_kwargs
+ * @returns {{ step(ids: bigint[]): string, finish(): string }}
+ */
+function create_decode_stream(tokenizer, decode_kwargs) {
+    // The native stream bypasses these methods, so it can only be used if they aren't overridden.
+    const { decode, decode_single } = PreTrainedTokenizer.prototype;
+    const native_stream =
+        tokenizer.decode === decode && tokenizer.decode_single === decode_single
+            ? tokenizer._tokenizer.decode_stream(decode_kwargs)
+            : null;
+    return native_stream ?? new FallbackDecodeStream(tokenizer, decode_kwargs);
 }
 
 /**
@@ -141,9 +209,7 @@ export class TextStreamer extends BaseStreamer {
         const tokens = value[0];
         this.token_callback_function?.(tokens);
 
-        this.decode_stream ??=
-            this.tokenizer._tokenizer.decode_stream(this.decode_kwargs) ??
-            new FallbackDecodeStream(this.tokenizer, this.decode_kwargs);
+        this.decode_stream ??= create_decode_stream(this.tokenizer, this.decode_kwargs);
         this.on_finalized_text(this.decode_stream.step(tokens), false);
     }
 
