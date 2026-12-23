@@ -122,31 +122,66 @@ class GreedySampler extends LogitsSampler {
 }
 
 /**
+ * Selects the most likely tokens whose probabilities add up to at least `top_p`.
+ * @param {Float32Array} probabilities The probabilities, sorted from highest to lowest.
+ * @param {number} top_p The total probability to reach.
+ * @returns {[Float32Array, number]} The selected probabilities (at least one), and their sum.
+ */
+function selectTopP(probabilities, top_p) {
+    let count = 0;
+    let mass = 0;
+    do {
+        mass += probabilities[count++];
+    } while (mass < top_p && count < probabilities.length);
+    return [probabilities.subarray(0, count), mass];
+}
+
+/**
  * Class representing a MultinomialSampler.
  */
 class MultinomialSampler extends LogitsSampler {
     /**
-     * Sample from the logits.
+     * Sample from the logits, after applying `top_k` and then `top_p` (if set).
      * @param {Tensor} logits
      * @returns {Promise<[bigint, number][]>}
      */
     async sample(logits) {
-        let k = logits.dims.at(-1); // defaults to vocab size
-        if (this.generation_config.top_k > 0) {
-            k = Math.min(this.generation_config.top_k, k);
+        const vocab_size = logits.dims.at(-1);
+        const top_k = this.generation_config.top_k ?? 0;
+        const top_p = this.generation_config.top_p ?? 1;
+
+        let probabilities;
+        let token_ids = null; // If null, the candidates are the whole vocabulary, in order.
+        let mass = 1; // Total probability of the candidates.
+
+        if (top_k > 0 && top_k < vocab_size) {
+            const [v, i] = await topk(logits, top_k);
+            probabilities = softmax(/** @type {Float32Array} */ (v.data));
+            token_ids = i.data;
+            if (top_p < 1) {
+                [probabilities, mass] = selectTopP(probabilities, top_p);
+            }
+        } else {
+            probabilities = softmax(/** @type {Float32Array} */ (logits.data));
+            if (top_p < 1) {
+                // Usually, only a few tokens are needed to reach `top_p`. So, instead of sorting the
+                // whole vocabulary, we search the most likely tokens, and only widen if necessary.
+                const all_probabilities = new Tensor('float32', probabilities, [vocab_size]);
+                let k = 32;
+                do {
+                    k *= 8; // 256, 2048, ...
+                    const [v, i] = await topk(all_probabilities, k);
+                    [probabilities, mass] = selectTopP(/** @type {Float32Array} */ (v.data), top_p);
+                    token_ids = i.data;
+                } while (mass < top_p && k < vocab_size);
+            }
         }
-
-        // Get top k tokens
-        const [v, i] = await topk(logits, k);
-
-        // Compute softmax over logits
-        const probabilities = softmax(/** @type {Float32Array} */ (v.data));
 
         return Array.from({ length: this.generation_config.num_beams }, () => {
             const sampledIndex = this.randomSelect(probabilities);
             return [
-                i.data[sampledIndex], // token id
-                Math.log(probabilities[sampledIndex]), // score
+                token_ids ? token_ids[sampledIndex] : BigInt(sampledIndex), // token id
+                Math.log(probabilities[sampledIndex] / mass), // score
             ];
         });
     }
