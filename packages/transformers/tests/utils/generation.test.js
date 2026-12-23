@@ -525,24 +525,28 @@ describe("Streamers", () => {
       MAX_TEST_EXECUTION_TIME,
     );
 
-    it(
-      "emits cleaned Whisper text before closing each timestamped chunk",
-      async () => {
+    it.each([
+      [clean_up, [1000n], [1000n], ["start", "ale", "end", "start", "ale", "end", "finalize"]],
+      [{}, [1000n, 47249n], [222n], ["start", "ale", "end", "start", "😀", "end", "finalize"]],
+      [clean_up, [1000n, 47249n], [222n], ["start", "ale", "end", "start", "😀", "end", "finalize"]],
+    ])(
+      "keeps complete Whisper text in its chunk and carries incomplete bytes across timestamps (%j, %p)",
+      async (decode_kwargs, first, second, expected) => {
         const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
         const events = [];
         const streamer = new WhisperTextStreamer(tokenizer, {
-          decode_kwargs: clean_up,
+          decode_kwargs,
           on_chunk_start: () => events.push("start"),
           callback_function: (text) => events.push(text),
           on_chunk_end: () => events.push("end"),
           on_finalize: () => events.push("finalize"),
         });
         const ts = BigInt(tokenizer.timestamp_begin);
-        for (const id of [ts, 1000n, ts + 10n, ts + 10n, 1000n, ts + 20n]) {
+        for (const id of [ts, ...first, ts + 10n, ts + 10n, ...second, ts + 20n]) {
           streamer.put([[id]]);
         }
         streamer.end();
-        expect(events).toEqual(["start", "ale", "end", "start", "ale", "end", "finalize"]);
+        expect(events).toEqual(expected);
       },
       MAX_TEST_EXECUTION_TIME,
     );
@@ -554,7 +558,7 @@ describe("Streamers", () => {
           pre_tokenizer: null,
           post_processor: null,
           added_tokens: [],
-          model: { type: "BPE", merges: [], vocab: { a: 0, b: 1, "<0xF0>": 2 } },
+          model: { type: "BPE", merges: [], vocab: { a: 0, b: 1, "<0xF0>": 2, "<0x+9>": 3 } },
           decoder,
         },
         {},
@@ -563,6 +567,26 @@ describe("Streamers", () => {
     it("streams a Sequence with no decoders as the identity", () => {
       const tokenizer = sequence_tokenizer({ type: "Sequence" });
       expect(expect_to_match_decode(tokenizer, [0, 1])).toBe("ab");
+    });
+
+    it("streams token-local trailing strips", () => {
+      const tokenizer = sequence_tokenizer({ type: "Sequence", decoders: [{ type: "Strip", content: "a", start: 0, stop: 1 }] });
+      expect(expect_to_match_decode(tokenizer, [1, 1])).toBe("bb");
+    });
+
+    it("only strips leading characters at the start of fused text", () => {
+      const tokenizer = sequence_tokenizer({
+        type: "Sequence",
+        decoders: [{ type: "Fuse" }, { type: "Strip", content: "a", start: 2, stop: 0 }],
+      });
+      expect(tokenizer.decode([1, 0, 0])).toBe("baa");
+      expect_to_match_decode(tokenizer, [1, 0, 0]);
+    });
+
+    it("keeps signed hex bytes in a ByteFallback run", () => {
+      const tokenizer = sequence_tokenizer({ type: "Sequence", decoders: [{ type: "ByteFallback" }, { type: "Fuse" }] });
+      expect(tokenizer.decode([3, 2])).toBe("\uFFFD\uFFFD");
+      expect(expect_to_match_decode(tokenizer, [3, 2])).toBe("");
     });
 
     it("holds byte tokens created by a replacement before ByteFallback", () => {

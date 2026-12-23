@@ -21,10 +21,11 @@
  */
 
 import { apis } from '../env.js';
+import { WhisperTokenizer } from '../models/whisper/tokenization_whisper.js';
 import { PreTrainedTokenizer } from '../tokenization_utils.js';
 
 // Byte tokens (e.g. "<0xF0>") of tokenizers with a `ByteFallback` decoder.
-const BYTE_TOKEN_REGEX = /^<0x[0-9A-Fa-f]{2}>$/;
+const BYTE_TOKEN_REGEX = /^<0x[+0-9A-Fa-f][0-9A-Fa-f]>$/;
 
 // The end of the text, if clean-up may still change it: a space, followed only by characters which can occur before the
 // last character of a pattern below (or nothing, if there is no such space).
@@ -120,12 +121,19 @@ class FallbackDecodeStream {
 function can_stream_sequence(decoders) {
     let combined = false;
     let may_create_bytes = false;
-    for (const { type, stop, content } of decoders ?? []) {
+    let leading_strip = 0;
+    for (const { type, start = 0, stop, content } of decoders ?? []) {
         if (type === 'Replace' && !combined) {
             // The fallback detects bytes from raw tokens. Replacements that insert whitespace
             // (e.g. Llama's "▁" → " ") cannot turn a non-byte token into "<0xHH>".
             if (!/\s/.test(content)) may_create_bytes = true;
-        } else if (type === 'Strip' && !stop) {
+        } else if (type === 'Strip') {
+            // Before combination Strip is token-local. Afterwards the rolling context can
+            // account for only one leading character, and the trailing edge can still move.
+            if (combined) {
+                leading_strip += start;
+                if (stop || leading_strip > 1) return false;
+            }
             may_create_bytes = true;
         } else if (type === 'Fuse' || (type === 'ByteFallback' && !combined && !may_create_bytes)) {
             combined = true;
@@ -153,7 +161,15 @@ function create_decode_stream(tokenizer, decode_kwargs) {
     // Applying clean-up to the output of an override would reverse the order of operations.
     const clean_up = decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
     const decoder = tokenizer._tokenizerJSON.decoder;
-    if ((overridden && clean_up) || (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders))) {
+    // Whisper delegates plain text to the base decoder, so clean-up can run incrementally.
+    const plain_whisper =
+        tokenizer.decode === WhisperTokenizer.prototype.decode &&
+        tokenizer.decode_single === decode_single &&
+        !decode_kwargs.decode_with_timestamps;
+    if (
+        (overridden && !plain_whisper && clean_up) ||
+        (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders))
+    ) {
         const pending = [];
         return {
             step(ids) {
@@ -343,8 +359,10 @@ export class WhisperTextStreamer extends TextStreamer {
             if (offset >= 0) {
                 const time = offset * this.time_precision;
                 if (this.waiting_for_timestamp) {
-                    // Flush deferred text inside its chunk without finalizing the whole stream.
-                    if (this.decode_stream) {
+                    // Settle clean-up at the timestamp, but retain bytes of a split character.
+                    if (this.decode_stream instanceof FallbackDecodeStream) {
+                        this.on_finalized_text(this.decode_stream.settle('', true), false);
+                    } else if (this.decode_stream) {
                         const text = this.decode_stream.finish();
                         this.decode_stream = null;
                         this.on_finalized_text(text, false);
