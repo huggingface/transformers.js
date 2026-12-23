@@ -1043,10 +1043,10 @@ export class PreTrainedModel extends Callable {
         // Update past key values from the final forward pass
         const past_key_values = getPastKeyValues(outputs, model_inputs.past_key_values);
 
-        // getPastKeyValues has already handled all present.* outputs.
+        // Dispose output tensors not held by the cache
         const cachedTensors = new Set(Object.values(past_key_values));
-        for (const [name, tensor] of Object.entries(outputs)) {
-            if (!name.startsWith('present') && tensor.location === 'gpu-buffer' && !cachedTensors.has(tensor)) {
+        for (const tensor of Object.values(outputs)) {
+            if (tensor.location === 'gpu-buffer' && !cachedTensors.has(tensor)) {
                 tensor.dispose();
             }
         }
@@ -1205,7 +1205,6 @@ async function auto_encoder_forward(self, model_inputs) {
 export function getPastKeyValues(decoderResults, pastKeyValues) {
     /** @type {Record<string, Tensor>} */
     const pkvs = Object.create(null);
-    const unusedEncoderOutputs = new Set();
 
     for (const name in decoderResults) {
         if (name.startsWith('present')) {
@@ -1221,11 +1220,14 @@ export function getPastKeyValues(decoderResults, pastKeyValues) {
                 .replace('present', 'past_key_values');
             const is_encoder_pkv = name.includes('encoder');
             if (is_encoder_pkv && pastKeyValues?.[newName]) {
-                // Cross-attention keys and values stay constant, but some decoders return fresh GPU tensors.
+                // Optimization introduced by optimum to reuse past key values.
+                // So, we just replace the constant outputs (`decoderResults[name]`) with the previous past key values.
+                // https://github.com/huggingface/optimum/blob/0bf2c05fb7e1182b52d21b703cfc95fd9e4ea3dc/optimum/onnxruntime/base.py#L677-L704
                 pkvs[newName] = pastKeyValues[newName];
-                const output = decoderResults[name];
-                if (output.location === 'gpu-buffer' && output.ort_tensor !== pkvs[newName].ort_tensor) {
-                    unusedEncoderOutputs.add(output.ort_tensor);
+
+                // The new outputs are never used, so free their GPU buffers.
+                if (decoderResults[name].location === 'gpu-buffer') {
+                    decoderResults[name].dispose();
                 }
             } else {
                 pkvs[newName] = decoderResults[name];
@@ -1235,14 +1237,6 @@ export function getPastKeyValues(decoderResults, pastKeyValues) {
 
     if (pastKeyValues) {
         pastKeyValues.update(pkvs);
-        if (unusedEncoderOutputs.size) {
-            for (const tensor of Object.values(pastKeyValues)) {
-                unusedEncoderOutputs.delete(tensor.ort_tensor);
-            }
-            for (const tensor of unusedEncoderOutputs) {
-                tensor.dispose();
-            }
-        }
         return pastKeyValues;
     }
     return new DynamicCache(pkvs);
