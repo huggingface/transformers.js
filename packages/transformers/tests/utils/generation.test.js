@@ -14,7 +14,10 @@ import {
   StoppingCriteria,
   random,
   full,
+  Tensor,
 } from "../../src/transformers.js";
+import { getPastKeyValues } from "../../src/models/modeling_utils.js";
+import { Tensor as ONNXTensor } from "onnxruntime-node";
 
 import { init, MAX_TEST_EXECUTION_TIME, MAX_MODEL_LOAD_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -489,6 +492,26 @@ describe("Dynamic Cache", () => {
       "past_key_values.0.value": full([1, 2, 16, 32], 0.0),
     });
     expect(cache.get_seq_length()).toEqual(16);
+  });
+
+  it("should free GPU tensors that are not kept in the cache", async () => {
+    const gpu_tensor = () => new Tensor(ONNXTensor.fromGpuBuffer({}, { dataType: "float32", dims: [1, 1, 1, 1], dispose: () => {} }));
+    const step = () => ({ "present.0.decoder.key": gpu_tensor(), "present.0.encoder.key": gpu_tensor() });
+    const locations = (outputs) => Object.values(outputs).map((tensor) => tensor.location);
+
+    const first = step();
+    const cache = getPastKeyValues(first, null);
+    expect(locations(first)).toEqual(["gpu-buffer", "gpu-buffer"]);
+
+    // The decoder tensor is replaced, but the encoder (cross-attention) tensor is constant.
+    const second = step();
+    expect(getPastKeyValues(second, cache)).toBe(cache);
+    expect(locations(first)).toEqual(["none", "gpu-buffer"]);
+    expect(locations(second)).toEqual(["gpu-buffer", "none"]);
+
+    await cache.dispose();
+    expect(locations(first)).toEqual(["none", "none"]);
+    expect(locations(second)).toEqual(["none", "none"]);
   });
 });
 
