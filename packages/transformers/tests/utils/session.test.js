@@ -5,12 +5,9 @@ import * as loader from "../../src/utils/model-loader.js";
 const create = jest.fn();
 const graph = jest.fn();
 const sidecars = jest.fn();
-const proxy = jest.fn();
 jest.unstable_mockModule("../../src/backends/onnx.js", () => ({
   ...onnx,
   createInferenceSession: create,
-  deviceToExecutionProviders: (device) => [device],
-  isONNXProxy: proxy,
 }));
 jest.unstable_mockModule("../../src/utils/model-loader.js", () => ({
   ...loader,
@@ -28,20 +25,13 @@ beforeEach(() => {
 describe("constructSessions", () => {
   const load = () => constructSessions("test", { first: "a", second: "b" }, { dtype: "fp32" });
 
-  it.each(["success", "absent", "rejects"])("waits for a late sibling and preserves the load error when release is %s", async (mode) => {
+  it.each(["success", "absent", "rejects"])("preserves the load error when release is %s", async (mode) => {
     const failure = new Error("load failed");
     const release = jest.fn();
     if (mode === "rejects") release.mockRejectedValue(new Error("release failed"));
-    let finish;
-    create.mockRejectedValueOnce(failure).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
-    const result = load().catch((error) => error);
-    const settled = jest.fn();
-    result.then(settled);
-    await new Promise(setImmediate);
-    expect(settled).not.toHaveBeenCalled();
-    finish(mode === "absent" ? {} : { release });
-    expect(await result).toBe(failure);
-    expect(release).toHaveBeenCalledTimes(mode === "absent" ? 0 : 1);
+    create.mockRejectedValueOnce(failure).mockResolvedValueOnce(mode === "absent" ? {} : { release });
+    await expect(load()).rejects.toBe(failure);
+    if (mode !== "absent") expect(release).toHaveBeenCalledTimes(1);
   });
 
   it("waits for every successful session to be released even when one release throws", async () => {
@@ -57,6 +47,7 @@ describe("constructSessions", () => {
     const settled = jest.fn();
     result.then(settled, settled);
     await new Promise(setImmediate);
+    expect(settled).not.toHaveBeenCalled();
     finishLoad({ release: releaseLate });
     await new Promise(setImmediate);
     expect(releaseLate).toHaveBeenCalled();
