@@ -1,6 +1,6 @@
 {
   "name": "@huggingface/transformers",
-  "version": "4.3.2",
+  "version": "4.4.0-next.1",
   "description": "State-of-the-art Machine Learning for the web. Run 🤗 Transformers directly in your browser, with no need for a server!",
   "main": "./dist/transformers.node.cjs",
   "types": "./types/transformers.d.ts",
@@ -28,6 +28,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs && pnpm typegen",
     "test": "node --experimental-vm-modules --expose-gc node_modules/jest/bin/jest.js --verbose --logHeapUsage",
+    "test:built": "node --experimental-vm-modules --expose-gc node_modules/jest/bin/jest.js --testMatch \"**/tests/artifacts/*.smoke.js\" --verbose --logHeapUsage",
     "docs-generate": "node ./docs/scripts/generate-all.js",
     "docs-validate": "node ./docs/scripts/validate.js",
     "docs-build": "doc-builder build transformers.js ./docs/source/ --not_python_module --build_dir ./docs/build/",
@@ -55,11 +56,11 @@
   },
   "homepage": "https://github.com/huggingface/transformers.js#readme",
   "dependencies": {
-    "@huggingface/jinja": "^0.5.10",
-    "@huggingface/tokenizers": "^0.2.0",
+    "@huggingface/jinja": "^0.5.13",
+    "@huggingface/tokenizers": "^0.3.0",
     "onnxruntime-node": "1.31.1",
     "onnxruntime-web": "1.31.1",
-    "sharp": "^0.35.4"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",

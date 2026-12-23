@@ -256,7 +256,7 @@ export const TEST_CONFIG = {
       text: BASE_TEST_STRINGS.PUNCTUATION,
       tokens: ["A", "\u010a", "'ll", "\u0120!!", "to", "?'", "d", "''", "d", "\u0120of", ",", "\u0120can", "'t", "."],
       ids: [32, 198, 3358, 11261, 998, 20837, 67, 4708, 67, 315, 11, 649, 956, 13],
-      decoded: "A\n'll!!to?'d''d of, can't.",
+      decoded: "A\n'll !!to?'d''d of, can't.",
     },
     PYTHON_CODE: {
       text: BASE_TEST_STRINGS.PYTHON_CODE,
@@ -483,7 +483,7 @@ export const TEST_CONFIG = {
       text: BASE_TEST_STRINGS.PUNCTUATION,
       tokens: ["A", "\u010a", "'ll", "\u0120!!", "to", "?'", "d", "''", "d", "\u0120of", ",", "\u0120can", "'t", "."],
       ids: [128000, 32, 198, 3358, 11261, 998, 20837, 67, 4708, 67, 315, 11, 649, 956, 13],
-      decoded: "<|begin_of_text|>A\n'll!!to?'d''d of, can't.",
+      decoded: "<|begin_of_text|>A\n'll !!to?'d''d of, can't.",
     },
     PYTHON_CODE: {
       text: BASE_TEST_STRINGS.PYTHON_CODE,

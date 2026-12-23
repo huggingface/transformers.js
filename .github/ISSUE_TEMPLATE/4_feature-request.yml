@@ -18,7 +18,7 @@ body:
     attributes:
       label: Motivation
       description: |
-        Please outline the motivation for the proposal. Why is it important that we add this feature? What is your intended use case?
+        What are you building, and where does the library currently get in your way? Describe the concrete use case and what you do today instead. We favor requests that come from a real project.
 
   - type: textarea
     id: contribution
@@ -27,4 +27,4 @@ body:
     attributes:
       label: Your contribution
       description: |
-        Is there any way that you could help, e.g. by submitting a PR?
+        Is there any way that you could help? Please note that we only accept PRs for issues a maintainer has labeled `contributions-welcome` (see [CONTRIBUTING.md](https://github.com/huggingface/transformers.js/blob/main/CONTRIBUTING.md)).
