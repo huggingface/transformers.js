@@ -15,88 +15,6 @@ import { Tensor } from '../utils/tensor.js';
 import { max, log_softmax } from '../utils/maths.js';
 
 /**
- * Visits the scores from the highest to the lowest, until `is_last` returns `true`,
- * and returns the last score that was visited, with how many of the visited scores are equal to it.
- *
- * Uses a max-heap over a copy of the scores, so the cost is O(n) plus O(log n) for each
- * visited score, instead of sorting the whole vocabulary on every generation step.
- * @param {Float32Array} scores The scores of a single sequence.
- * @param {(score: number, count: number) => boolean} is_last Called with each score and the number
- * of scores visited so far (including this one). Returns whether this is the last score to visit.
- * @returns {[number, number]} The last visited score, and the number of visited scores with this value.
- * @throws {Error} If a score is `NaN` or `+Infinity`. `-Infinity` is allowed, for masked tokens.
- * @private
- */
-function find_cutoff(scores, is_last) {
-    // `NaN` would break the order of the heap, and `+Infinity` the probabilities.
-    for (const score of scores) {
-        if (Number.isNaN(score) || score === Infinity) {
-            throw new Error(`Scores must be finite or \`-Infinity\`, but one is ${score}.`);
-        }
-    }
-
-    const heap = scores.slice();
-    const sift_down = (/** @type {number} */ i, /** @type {number} */ size) => {
-        const value = heap[i];
-        while (true) {
-            let child = 2 * i + 1;
-            if (child >= size) break;
-            if (child + 1 < size && heap[child + 1] > heap[child]) ++child;
-            if (heap[child] <= value) break;
-            heap[i] = heap[child];
-            i = child;
-        }
-        heap[i] = value;
-    };
-
-    let size = heap.length;
-    for (let i = (size >> 1) - 1; i >= 0; --i) sift_down(i, size);
-
-    let score = -Infinity;
-    let ties = 0;
-    for (let count = 1; size > 0; ++count) {
-        ties = heap[0] === score ? ties + 1 : 1;
-        score = heap[0];
-        heap[0] = heap[--size];
-        sift_down(0, size);
-        if (is_last(score, count)) break;
-    }
-    return [score, ties];
-}
-
-/**
- * A running sum with Neumaier's compensated summation. Small terms added to a much larger total
- * are not rounded away, so the result depends much less on the order of the terms.
- * @private
- */
-class CompensatedSum {
-    constructor() {
-        this.sum = 0;
-        this.compensation = 0;
-    }
-
-    /**
-     * Adds a term to the sum.
-     * @param {number} term The term to add.
-     */
-    add(term) {
-        const total = this.sum + term;
-        // The low-order bits of the smaller operand that were lost in `total`.
-        if (Math.abs(this.sum) >= Math.abs(term)) {
-            this.compensation += this.sum - total + term;
-        } else {
-            this.compensation += term - total + this.sum;
-        }
-        this.sum = total;
-    }
-
-    /** @returns {number} The sum of the terms added so far. */
-    get value() {
-        return this.sum + this.compensation;
-    }
-}
-
-/**
  * Abstract base class for all logit processors that can be applied during generation.
  */
 export class LogitsProcessor extends Callable {
@@ -794,9 +712,6 @@ export class TemperatureLogitsWarper extends LogitsWarper {
 /**
  * [`LogitsWarper`] that performs top-p, i.e. restricting to top tokens summing to prob_cut_off <= prob_cut_off.
  * Often used together with [`TemperatureLogitsWarper`] and [`TopKLogitsWarper`].
- *
- * If several tokens have the same score as the last token that is needed, only as many of them
- * as needed are kept, starting with the lowest token ids.
  */
 export class TopPLogitsWarper extends LogitsWarper {
     /**
@@ -805,7 +720,6 @@ export class TopPLogitsWarper extends LogitsWarper {
      * probabilities that add up to `top_p` or higher are kept for generation.
      * @param {Object} options Additional options for the top-p sampling.
      * @param {number} [options.filter_value=-Infinity] All filtered values will be set to this float value.
-     * Scores that are already `-Infinity` are left as they are.
      * @param {number} [options.min_tokens_to_keep=1] Minimum number of tokens that cannot be filtered.
      */
     constructor(top_p, { filter_value = -Infinity, min_tokens_to_keep = 1 } = {}) {
@@ -821,106 +735,27 @@ export class TopPLogitsWarper extends LogitsWarper {
         this.filter_value = filter_value;
         this.min_tokens_to_keep = min_tokens_to_keep;
     }
-
-    /**
-     * Apply logit warper. The scores are filtered in place.
-     * @param {bigint[][]} input_ids The input IDs.
-     * @param {Tensor} logits The logits. This tensor is modified.
-     * @returns {Tensor} The input tensor `logits`, with the filtered scores set to `filter_value`.
-     */
-    _call(input_ids, logits) {
-        // The whole distribution is kept
-        if (this.top_p >= 1.0) return logits;
-
-        for (let i = 0; i < logits.dims[0]; ++i) {
-            const batch_logits_data = /** @type {Float32Array} */ (logits[i].data);
-
-            // Normalization terms of the softmax. Both sums are compensated, so that many small
-            // probabilities are not rounded away, and the order of the tokens matters much less.
-            const max_logit = max(batch_logits_data)[0];
-            const total = new CompensatedSum();
-            for (let j = 0; j < batch_logits_data.length; ++j) {
-                total.add(Math.exp(batch_logits_data[j] - max_logit));
-            }
-
-            // Keep the most probable tokens, until their probabilities add up to `top_p`.
-            // The unnormalized mass is added up and divided once: adding up the normalized
-            // probabilities would round each of them first (0.1 added eight times is less than 0.8).
-            const mass = new CompensatedSum();
-            let [cutoff, ties] = find_cutoff(batch_logits_data, (score, count) => {
-                mass.add(Math.exp(score - max_logit));
-                return (
-                    score === -Infinity || (mass.value / total.value >= this.top_p && count >= this.min_tokens_to_keep)
-                );
-            });
-            if (cutoff === -Infinity) continue; // nothing left to filter
-
-            // Of the tokens with the same score as the last one, only as many as needed are kept
-            // (those with the lowest token ids). Scores that are already `-Infinity` stay masked.
-            for (let j = 0; j < batch_logits_data.length; ++j) {
-                const score = batch_logits_data[j];
-                if (score === -Infinity) continue;
-                if (score < cutoff || (score === cutoff && --ties < 0)) {
-                    batch_logits_data[j] = this.filter_value;
-                }
-            }
-        }
-        return logits;
-    }
 }
 
 /**
  * [`LogitsWarper`] that performs top-k, i.e. restricting to the k highest probability elements.
  * Often used together with [`TemperatureLogitsWarper`] and [`TopPLogitsWarper`].
- *
- * Tokens with the same score as the k-th token are kept as well, so more than `top_k` tokens can remain.
  */
 export class TopKLogitsWarper extends LogitsWarper {
     /**
      * Create a `TopKLogitsWarper`.
-     * @param {number} top_k The number of most likely tokens to keep. Must be a positive integer.
+     * @param {number} top_k If set to > 0, only the top `top_k` tokens are kept for generation.
      * @param {Object} options Additional options for the top-k sampling.
      * @param {number} [options.filter_value=-Infinity] All filtered values will be set to this float value.
-     * Scores that are already `-Infinity` are left as they are.
      * @param {number} [options.min_tokens_to_keep=1] Minimum number of tokens that cannot be filtered.
      */
     constructor(top_k, { filter_value = -Infinity, min_tokens_to_keep = 1 } = {}) {
         super();
-        if (!Number.isInteger(top_k) || top_k < 1) {
+        if (!Number.isInteger(top_k) || top_k < 0) {
             throw new Error(`\`top_k\` must be a positive integer, but is ${top_k}`);
-        }
-        if (!Number.isInteger(min_tokens_to_keep) || min_tokens_to_keep < 1) {
-            throw new Error(`\`min_tokens_to_keep\` must be a positive integer, but is ${min_tokens_to_keep}`);
         }
 
         this.top_k = Math.max(top_k, min_tokens_to_keep);
         this.filter_value = filter_value;
-    }
-
-    /**
-     * Apply logit warper. The scores are filtered in place.
-     * @param {bigint[][]} input_ids The input IDs.
-     * @param {Tensor} logits The logits. This tensor is modified.
-     * @returns {Tensor} The input tensor `logits`, with the filtered scores set to `filter_value`.
-     */
-    _call(input_ids, logits) {
-        // No token can be removed
-        if (this.top_k >= logits.dims.at(-1)) return logits;
-
-        for (let i = 0; i < logits.dims[0]; ++i) {
-            const batch_logits_data = /** @type {Float32Array} */ (logits[i].data);
-
-            // The `top_k`-th highest score. Tokens with the same score are kept as well.
-            const [cutoff] = find_cutoff(batch_logits_data, (_, count) => count === this.top_k);
-
-            // Scores that are already `-Infinity` stay masked.
-            for (let j = 0; j < batch_logits_data.length; ++j) {
-                const score = batch_logits_data[j];
-                if (score < cutoff && score !== -Infinity) {
-                    batch_logits_data[j] = this.filter_value;
-                }
-            }
-        }
-        return logits;
     }
 }

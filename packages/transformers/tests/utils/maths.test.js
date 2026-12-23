@@ -1,4 +1,4 @@
-import { FFT, medianFilter, bankers_round, log_softmax } from "../../src/utils/maths.js";
+import { FFT, medianFilter, bankers_round, softmax, log_softmax } from "../../src/utils/maths.js";
 import { init } from "../init.js";
 
 // Initialise the testing environment
@@ -91,6 +91,19 @@ describe("Mathematical operations", () => {
     });
 
     // TODO add tests for errors
+  });
+
+  describe("softmax", () => {
+    it("should compute softmax without modifying the input", () => {
+      // Should match output of scipy softmax
+      const expected = [0.03205860328008499, 0.08714431874203257, 0.23688281808991013, 0.6439142598879722];
+      for (const input of [[0, 1, 2, 3], new Float64Array([0, 1, 2, 3])]) {
+        const output = softmax(input);
+        expect(output.constructor).toBe(input.constructor);
+        expect(Array.from(output)).toBeCloseToNested(expected, 10);
+        expect(Array.from(input)).toEqual([0, 1, 2, 3]);
+      }
+    });
   });
 
   describe("log softmax", () => {

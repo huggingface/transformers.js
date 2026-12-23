@@ -8,7 +8,6 @@ import { Tensor, topk } from '../utils/tensor.js';
 import { max, softmax } from '../utils/maths.js';
 import { _weightedIndex } from '../utils/random.js';
 import { GenerationConfig } from '../generation/configuration_utils.js';
-import { TopKLogitsWarper, TopPLogitsWarper } from '../generation/logits_process.js';
 
 /**
  * Sampler is a base class for all sampling methods used for text generation.
@@ -123,77 +122,66 @@ class GreedySampler extends LogitsSampler {
 }
 
 /**
+ * Selects the most likely tokens whose probabilities add up to at least `top_p`.
+ * @param {Float32Array} probabilities The probabilities, sorted from highest to lowest.
+ * @param {number} top_p The total probability to reach.
+ * @returns {[Float32Array, number]} The selected probabilities (at least one), and their sum.
+ */
+function selectTopP(probabilities, top_p) {
+    let count = 0;
+    let mass = 0;
+    do {
+        mass += probabilities[count++];
+    } while (mass < top_p && count < probabilities.length);
+    return [probabilities.subarray(0, count), mass];
+}
+
+/**
  * Class representing a MultinomialSampler.
  */
 class MultinomialSampler extends LogitsSampler {
     /**
-     * Creates a new MultinomialSampler.
-     * @param {GenerationConfig} generation_config The generation config.
-     */
-    constructor(generation_config) {
-        super(generation_config);
-
-        /**
-         * The warpers that select the candidates when `top_p` is set: top-k first (if set), then top-p
-         * over the tokens that top-k keeps, as in the Python library. Without `top_p`, this is `null`
-         * and `top_k` alone is applied in `sample`.
-         * @type {(TopKLogitsWarper|TopPLogitsWarper)[]|null}
-         */
-        this.warpers = null;
-
-        const { top_k, top_p } = generation_config;
-        if ((top_p ?? 1.0) < 1.0) {
-            this.warpers = [new TopPLogitsWarper(top_p)];
-            if ((top_k ?? 0) > 0) {
-                this.warpers.unshift(new TopKLogitsWarper(top_k));
-            }
-        }
-    }
-
-    /**
-     * Sample from the logits.
+     * Sample from the logits, after applying `top_k` and then `top_p` (if set).
      * @param {Tensor} logits
      * @returns {Promise<[bigint, number][]>}
      */
     async sample(logits) {
-        const scores = /** @type {Float32Array} */ (logits.data);
-        if (!scores.some((score) => score > -Infinity)) {
-            throw new Error(
-                'No eligible scores remain to sample from. ' +
-                    'This can happen if a logits processor masks all tokens.',
-            );
-        }
+        const vocab_size = logits.dims.at(-1);
+        const top_k = this.generation_config.top_k ?? 0;
+        const top_p = this.generation_config.top_p ?? 1;
 
-        let k = logits.dims.at(-1); // defaults to vocab size
-        if (this.warpers) {
-            // Filter a copy of the scores, and sample from all tokens that are left. The number
-            // of candidates is not capped at `top_k` here, since top-k keeps tokens that are tied
-            // with the last one.
-            const data = scores.slice();
-            let warped = new Tensor('float32', data, [1, data.length]);
-            for (const warper of this.warpers) {
-                warped = warper([], warped);
+        let probabilities;
+        let token_ids = null; // If null, the candidates are the whole vocabulary, in order.
+        let mass = 1; // Total probability of the candidates.
+
+        if (top_k > 0 && top_k < vocab_size) {
+            const [v, i] = await topk(logits, top_k);
+            probabilities = softmax(/** @type {Float32Array} */ (v.data));
+            token_ids = i.data;
+            if (top_p < 1) {
+                [probabilities, mass] = selectTopP(probabilities, top_p);
             }
-            logits = new Tensor('float32', data, [data.length]);
-            k = 0;
-            for (let j = 0; j < data.length; ++j) {
-                if (data[j] > -Infinity) ++k;
+        } else {
+            probabilities = softmax(/** @type {Float32Array} */ (logits.data));
+            if (top_p < 1) {
+                // Usually, only a few tokens are needed to reach `top_p`. So, instead of sorting the
+                // whole vocabulary, we search the most likely tokens, and only widen if necessary.
+                const all_probabilities = new Tensor('float32', probabilities, [vocab_size]);
+                let k = 32;
+                do {
+                    k *= 8; // 256, 2048, ...
+                    const [v, i] = await topk(all_probabilities, k);
+                    [probabilities, mass] = selectTopP(/** @type {Float32Array} */ (v.data), top_p);
+                    token_ids = i.data;
+                } while (mass < top_p && k < vocab_size);
             }
-        } else if (this.generation_config.top_k > 0) {
-            k = Math.min(this.generation_config.top_k, k);
         }
-
-        // Get top k tokens
-        const [v, i] = await topk(logits, k);
-
-        // Compute softmax over logits
-        const probabilities = softmax(/** @type {Float32Array} */ (v.data));
 
         return Array.from({ length: this.generation_config.num_beams }, () => {
             const sampledIndex = this.randomSelect(probabilities);
             return [
-                i.data[sampledIndex], // token id
-                Math.log(probabilities[sampledIndex]), // score
+                token_ids ? token_ids[sampledIndex] : BigInt(sampledIndex), // token id
+                Math.log(probabilities[sampledIndex] / mass), // score
             ];
         });
     }
