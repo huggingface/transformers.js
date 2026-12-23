@@ -15,7 +15,12 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-function localTokenizer(response_template, prefix = "<assistant>", specialTokens = []) {
+const MODELS = {
+  WordPiece: { type: "WordPiece", unk_token: "\u0000", continuing_subword_prefix: "##", max_input_chars_per_word: 100 },
+  BPE: { type: "BPE", merges: [] }, // clean_up_tokenization_spaces is ignored by default
+};
+
+function localTokenizer(response_template, prefix = "<assistant>", specialTokens = [], model = MODELS.WordPiece) {
   const vocab = Object.fromEntries(Array.from({ length: 128 }, (_, i) => [String.fromCharCode(i), i]));
   const added_tokens = specialTokens.map((content, index) => ({
     id: 128 + index,
@@ -25,7 +30,7 @@ function localTokenizer(response_template, prefix = "<assistant>", specialTokens
   }));
   return new PreTrainedTokenizer(
     {
-      model: { type: "BPE", vocab, merges: [] },
+      model: { ...model, vocab },
       pre_tokenizer: { type: "Split", pattern: { String: "" }, behavior: "Isolated", invert: false },
       decoder: { type: "Fuse" },
       post_processor: null,
@@ -128,9 +133,12 @@ describe("local parsed decoding", () => {
     }
   });
 
-  it("keeps ordinary unparsed pipeline cleanup", async () => {
-    const pipe = pipeFor(localTokenizer(undefined), "hello .");
-    expect(await pipe("prompt", { return_full_text: false })).toEqual([{ generated_text: "hello." }]);
+  it.each([
+    ["WordPiece", "hello."],
+    ["BPE", "hello ."],
+  ])("uses the default cleanup of the tokenizer for unparsed pipeline output (%s)", async (type, generated_text) => {
+    const pipe = pipeFor(localTokenizer(undefined, undefined, undefined, MODELS[type]), "hello .");
+    expect(await pipe("prompt", { return_full_text: false })).toEqual([{ generated_text }]);
   });
 
   it("preserves each left-padded chat for parsing and trims parsed and fallback rows at generated EOS", async () => {

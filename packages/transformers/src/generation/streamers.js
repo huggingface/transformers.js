@@ -20,18 +20,115 @@
  * @module generation/streamers
  */
 
-import { mergeArrays } from '../utils/core.js';
 import { apis } from '../env.js';
+import { PreTrainedTokenizer } from '../tokenization_utils.js';
 
-const is_chinese_char = (cp) =>
-    (cp >= 0x4e00 && cp <= 0x9fff) ||
-    (cp >= 0x3400 && cp <= 0x4dbf) ||
-    (cp >= 0x20000 && cp <= 0x2a6df) ||
-    (cp >= 0x2a700 && cp <= 0x2b73f) ||
-    (cp >= 0x2b740 && cp <= 0x2b81f) ||
-    (cp >= 0x2b820 && cp <= 0x2ceaf) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0x2f800 && cp <= 0x2fa1f);
+// Byte tokens (e.g. "<0xF0>") of tokenizers with a `ByteFallback` decoder.
+const BYTE_TOKEN_REGEX = /^<0x[0-9A-Fa-f]{2}>$/;
+
+// The end of the text, if clean-up may still change it: a space, followed only by characters which can occur before the
+// last character of a pattern below (or nothing, if there is no such space).
+const UNSETTLED_REGEX = /(?: [ 'nver]*)?$/;
+
+/**
+ * Same as `clean_up_tokenization` in tokenizers.js, which is not exported.
+ * @param {string} text
+ */
+const clean_up_tokenization = (text) =>
+    text
+        .replace(/ ([.?!,])/g, '$1')
+        .replace(/ ' /g, "'")
+        .replace(/ (n't|'(?:m|s|ve|re))/g, '$1');
+
+/**
+ * Incremental version of `tokenizer.decode`, for when tokenizers.js has no native `decode_stream` (e.g. Llama 2 and Gemma)
+ * or when it can't be used (e.g. Whisper, which overrides `decode`). The pieces of text always join to the decoded text.
+ *
+ * Only decodes the tokens since the last piece of text, which provide the context for the next one.
+ * Adapted from `DecodeStream` in https://github.com/huggingface/tokenizers.
+ */
+class FallbackDecodeStream {
+    /**
+     * @param {PreTrainedTokenizer} tokenizer
+     * @param {Object} decode_kwargs
+     */
+    constructor(tokenizer, decode_kwargs) {
+        this.tokenizer = tokenizer;
+        this.skipped_ids = new Set(decode_kwargs.skip_special_tokens ? tokenizer.all_special_ids : []);
+
+        // Clean-up can span multiple pieces of text, so it is applied separately.
+        this.clean_up =
+            decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
+        this.decode_kwargs = { ...decode_kwargs, clean_up_tokenization_spaces: false };
+
+        /** @type {bigint[]} */
+        this.context_ids = []; // Tokens which produced the last piece of text
+        this.context = ''; // Text of `context_ids`
+        /** @type {bigint[]} */
+        this.pending_ids = []; // Tokens received since then
+        this.unsettled = ''; // Decoded text which clean-up may still change
+    }
+
+    /** @param {bigint[]} ids */
+    step(ids) {
+        const new_ids = ids.filter((id) => !this.skipped_ids.has(Number(id)));
+        if (new_ids.length === 0) return '';
+        this.pending_ids = this.pending_ids.concat(new_ids);
+
+        // Consecutive byte tokens are decoded together, and an invalid one replaces all of them (even those which formed
+        // complete characters), so wait for the last one.
+        const last_token = this.tokenizer._tokenizer.id_to_token(Number(new_ids.at(-1)));
+        if (BYTE_TOKEN_REGEX.test(last_token)) return '';
+
+        const text = this.decode_pending();
+        // A trailing replacement character means that the last character may still be incomplete.
+        if (text === '' || text.endsWith('\uFFFD')) return '';
+
+        this.context_ids = this.pending_ids;
+        this.context = this.tokenizer.decode(this.context_ids, this.decode_kwargs);
+        this.pending_ids = [];
+        return this.settle(text);
+    }
+
+    finish() {
+        const text = this.pending_ids.length > 0 ? this.decode_pending() : '';
+        return this.settle(text, true);
+    }
+
+    decode_pending() {
+        const ids = this.context_ids.concat(this.pending_ids);
+        return this.tokenizer.decode(ids, this.decode_kwargs).slice(this.context.length);
+    }
+
+    /**
+     * Clean up the text (if enabled), and hold back the end of it if later text can still affect it.
+     * @param {string} text
+     * @param {boolean} [final=false]
+     */
+    settle(text, final = false) {
+        if (!this.clean_up) return text;
+
+        text = this.unsettled + text;
+        const end = final ? text.length : text.search(UNSETTLED_REGEX);
+        this.unsettled = text.slice(end);
+        return clean_up_tokenization(text.slice(0, end));
+    }
+}
+
+/**
+ * @param {PreTrainedTokenizer} tokenizer
+ * @param {Object} decode_kwargs
+ * @returns {{ step(ids: bigint[]): string, finish(): string }}
+ */
+function create_decode_stream(tokenizer, decode_kwargs) {
+    // The native stream bypasses these methods, so it can only be used if they aren't overridden.
+    const { decode, decode_single } = PreTrainedTokenizer.prototype;
+    const native_stream =
+        tokenizer.decode === decode && tokenizer.decode_single === decode_single
+            ? tokenizer._tokenizer.decode_stream(decode_kwargs)
+            : null;
+    return native_stream ?? new FallbackDecodeStream(tokenizer, decode_kwargs);
+}
 
 /**
  * Abstract base class for output streamers.
@@ -56,7 +153,8 @@ export class BaseStreamer {
 const stdout_write = apis.IS_PROCESS_AVAILABLE ? (x) => process.stdout.write(x) : (x) => console.log(x);
 
 /**
- * Simple text streamer that prints the token(s) to stdout as soon as entire words are formed.
+ * Simple text streamer that prints the token(s) to stdout as soon as they are decoded.
+ * Characters split across multiple tokens are only printed once complete.
  */
 export class TextStreamer extends BaseStreamer {
     /**
@@ -88,16 +186,13 @@ export class TextStreamer extends BaseStreamer {
         this.decode_kwargs = { skip_special_tokens, ...decode_kwargs, ...kwargs };
 
         // variables used in the streaming process
-        this.token_cache = [];
-        this.print_len = 0;
+        /** @type {{ step(ids: bigint[]): string, finish(): string }|null} */
+        this.decode_stream = null;
         this.next_tokens_are_prompt = true;
-
-        // Track special token IDs for special handling during streaming.
-        this.special_ids = new Set(this.tokenizer.all_special_ids.map(BigInt));
     }
 
     /**
-     * Receives tokens, decodes them, and prints them to stdout as soon as they form entire words.
+     * Receives tokens, decodes them, and prints them to stdout as soon as they are decoded.
      * @param {bigint[][]} value
      */
     put(value) {
@@ -114,63 +209,18 @@ export class TextStreamer extends BaseStreamer {
         const tokens = value[0];
         this.token_callback_function?.(tokens);
 
-        // Handle special tokens: flush any existing text, then print or skip them
-        if (tokens.length === 1 && this.special_ids.has(tokens[0])) {
-            if (this.decode_kwargs.skip_special_tokens) return;
-
-            // Flush any existing cached text first
-            if (this.token_cache.length > 0) {
-                const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
-                const printable_text = text.slice(this.print_len);
-                this.on_finalized_text(printable_text, false);
-                this.token_cache = [];
-                this.print_len = 0;
-            }
-            // Print the special token immediately
-            const special_text = this.tokenizer.decode(tokens, this.decode_kwargs);
-            this.on_finalized_text(special_text, false);
-            return;
-        }
-
-        // Add the new token to the cache and decodes the entire thing.
-        this.token_cache = mergeArrays(this.token_cache, tokens);
-        const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
-
-        let printable_text;
-        if (is_prompt || text.endsWith('\n')) {
-            // After the symbol for a new line, we flush the cache.
-            printable_text = text.slice(this.print_len);
-            this.token_cache = [];
-            this.print_len = 0;
-        } else if (text.length > 0 && is_chinese_char(text.charCodeAt(text.length - 1))) {
-            // If the last token is a CJK character, we print the characters.
-            printable_text = text.slice(this.print_len);
-            this.print_len += printable_text.length;
-        } else {
-            // Otherwise, prints until the last space char (simple heuristic to avoid printing incomplete words,
-            // which may change with the subsequent token -- there are probably smarter ways to do this!)
-            printable_text = text.slice(this.print_len, text.lastIndexOf(' ') + 1);
-            this.print_len += printable_text.length;
-        }
-
-        this.on_finalized_text(printable_text, false);
+        this.decode_stream ??= create_decode_stream(this.tokenizer, this.decode_kwargs);
+        this.on_finalized_text(this.decode_stream.step(tokens), false);
     }
 
     /**
-     * Flushes any remaining cache and prints a newline to stdout.
+     * Prints any remaining text, followed by a newline when printing to stdout.
      */
     end() {
-        let printable_text;
-        if (this.token_cache.length > 0) {
-            const text = this.tokenizer.decode(this.token_cache, this.decode_kwargs);
-            printable_text = text.slice(this.print_len);
-            this.token_cache = [];
-            this.print_len = 0;
-        } else {
-            printable_text = '';
-        }
+        const text = this.decode_stream?.finish() ?? '';
+        this.decode_stream = null;
         this.next_tokens_are_prompt = true;
-        this.on_finalized_text(printable_text, true);
+        this.on_finalized_text(text, true);
     }
 
     /**

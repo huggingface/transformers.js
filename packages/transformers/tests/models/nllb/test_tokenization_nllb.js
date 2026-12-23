@@ -32,7 +32,7 @@ export const TEST_CONFIG = {
       text: BASE_TEST_STRINGS.PUNCTUATION,
       tokens: ["\u2581A", "\u2581'", "ll", "\u2581!!", "to", "?'", "d", "'", "'", "d", "\u2581of", ",", "\u2581can", "'", "t", "."],
       ids: [256047, 70, 238, 1015, 12434, 208, 7358, 248072, 248116, 248116, 248072, 452, 248079, 2125, 248116, 248065, 248075, 2],
-      decoded: "eng_Latn A 'll!!to?'d''d of, can't.</s>",
+      decoded: "eng_Latn A 'll !!to?'d''d of, can't.</s>",
     },
     PYTHON_CODE: {
       text: BASE_TEST_STRINGS.PYTHON_CODE,
@@ -140,7 +140,7 @@ export const TEST_CONFIG = {
       text: BASE_TEST_STRINGS.SPIECE_UNDERSCORE,
       tokens: ["\u2581This", "\u2581is", "\u2581a", "\u2581test", "\u2581."],
       ids: [256047, 9680, 248, 9, 7356, 81, 2],
-      decoded: "eng_Latn This is a test.</s>",
+      decoded: "eng_Latn This is a test .</s>",
     },
     POPULAR_EMOJIS: {
       text: BASE_TEST_STRINGS.POPULAR_EMOJIS,
