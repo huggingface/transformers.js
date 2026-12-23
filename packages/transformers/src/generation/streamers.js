@@ -69,9 +69,9 @@ class FallbackDecodeStream {
         // Defer if a later token can rewrite text or clean-up must precede a custom transformation.
         const { decoder, model } = tokenizer._tokenizerJSON;
         this.buffered =
-            (custom && this.clean_up) ||
+            (custom && (this.clean_up || decoder?.type === 'ByteFallback')) ||
             (decoder && model?.end_of_word_suffix) ||
-            (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders));
+            (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders, custom));
         this.decode_kwargs = this.buffered ? decode_kwargs : { ...decode_kwargs, clean_up_tokenization_spaces: false };
 
         /** @type {bigint[]} */
@@ -141,9 +141,10 @@ class FallbackDecodeStream {
 
 // Once tokens are combined, a subsequent rewrite can change text we've already emitted.
 // Keep streaming common byte-fallback sequences with token-local replacements and a leading strip.
-function can_stream_sequence(decoders) {
+function can_stream_sequence(decoders, custom) {
     let combined = false;
-    let may_create_bytes = false;
+    // An override can remap even a skipped ID to a byte before ByteFallback runs.
+    let may_create_bytes = custom;
     let leading_strip = 0;
     for (const { type, start = 0, stop, content } of decoders ?? []) {
         if (type === 'Replace' && !combined) {
@@ -255,9 +256,9 @@ const stdout_write = apis.IS_PROCESS_AVAILABLE ? (x) => process.stdout.write(x) 
 /**
  * Streams complete characters to `callback_function` (stdout by default).
  *
- * When a decoder sequence can rewrite earlier text, fallback decoding replaces word
- * suffixes, or clean-up must run before a custom decoder, the streamer retains token
- * IDs and delivers the text at `end()`. `token_callback_function` still receives
+ * The streamer retains token IDs and delivers text at `end()` when a decoder sequence
+ * can rewrite earlier text, fallback decoding replaces word suffixes, or a custom decoder
+ * uses clean-up or `ByteFallback`. `token_callback_function` still receives
  * each input row immediately, except for a prompt skipped with `skip_prompt`.
  */
 export class TextStreamer extends BaseStreamer {

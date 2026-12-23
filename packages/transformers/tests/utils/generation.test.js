@@ -671,6 +671,20 @@ describe("Streamers", () => {
 
     const fuse = { type: "Fuse" };
     const bytes = { type: "ByteFallback" };
+    it.each(["decode", "decode_single"])("buffers byte runs created by a custom %s with clean-up disabled", (method) => {
+      const model = { vocab: { "<0x41>": 0, x: 1, "<0xF0>": 2 } };
+      const options = { skip_special_tokens: true, clean_up_tokenization_spaces: false };
+      for (const decoder of [bytes, { type: "Sequence", decoders: [bytes, fuse] }]) {
+        const tokenizer = sequence_tokenizer(decoder, model, { additional_special_tokens: ["x"] });
+        const original = tokenizer[method].bind(tokenizer);
+        const remap = (id) => (Number(id) === 1 ? 0n : id);
+        tokenizer[method] = (ids, ...args) => original(ids.map(remap), ...args);
+        const ids = [1n, 2n];
+        expect(tokenizer.decode(ids, options)).toBe("\uFFFD\uFFFD");
+        expect(expect_to_match_decode(tokenizer, ids, options)).toBe("");
+      }
+    });
+
     const replace = (from, content) => ({ type: "Replace", pattern: { String: from }, content });
     // name, stages, token IDs, final text, text emitted before end()
     it.each([
