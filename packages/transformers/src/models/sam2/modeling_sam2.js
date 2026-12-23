@@ -66,7 +66,7 @@ export class Sam2Model extends Sam2PreTrainedModel {
         } else if (model_inputs.input_boxes) {
             // only boxes
             const shape = model_inputs.input_boxes.dims;
-            model_inputs.input_labels = full([shape[0], shape[1], 0], -1n);
+            model_inputs.input_labels = full([shape[0], 1, 0], -1n);
             model_inputs.input_points = full([shape[0], 1, 0, 2], 0.0);
         } else {
             throw new Error('At least one of `input_points` or `input_boxes` must be provided.');
