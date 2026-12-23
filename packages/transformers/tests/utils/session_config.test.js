@@ -1,6 +1,20 @@
 import { MODEL_TYPES, MODEL_SESSION_CONFIG, getSessionsConfig } from "../../src/models/session_config.js";
+import { getCacheNames } from "../../src/configs.js";
 
 describe("MODEL_SESSION_CONFIG", () => {
+  it("keeps VersorMT and Gradium sessions distinct", () => {
+    expect(getSessionsConfig(MODEL_TYPES.GradiumPhononTTS, {}).sessions).toEqual({ model: "model", mimi_decoder: "mimi_decoder" });
+    const { sessions, cache_sessions } = getSessionsConfig(MODEL_TYPES.VersorMT, {});
+    expect(sessions).toEqual({ encoder: "encoder", decoder: "decoder" });
+    expect(cache_sessions).toEqual({ encoder: true, decoder: true });
+  });
+
+  it.each([["encoder", [], ["memory"]], ["decoder", ["past"], ["present"]]])("resolves VersorMT %s cache names", (session_name, inputs, outputs) => {
+    const config = { model_type: "versormt" };
+    expect(getCacheNames(config, { session_name })).toEqual(new Set(inputs));
+    expect(getCacheNames(config, { session_name, prefix: "present" })).toEqual(new Set(outputs));
+  });
+
   it("should pin the KV cache of the ImageAudioTextToText decoder (regression: missing cache_sessions)", () => {
     const { cache_sessions } = getSessionsConfig(MODEL_TYPES.ImageAudioTextToText, {});
     expect(cache_sessions?.decoder_model_merged).toBe(true);

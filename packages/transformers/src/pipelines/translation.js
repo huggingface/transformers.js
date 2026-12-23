@@ -3,6 +3,7 @@
  */
 
 import { Text2TextGenerationPipeline } from './text2text-generation.js';
+import { translateVersorMT } from '../models/versormt/translation.js';
 
 /**
  * @typedef {import('./_base.js').TextPipelineConstructorArgs} TextPipelineConstructorArgs
@@ -16,7 +17,7 @@ import { Text2TextGenerationPipeline } from './text2text-generation.js';
  *
  * @callback TranslationPipelineCallback Translate the text(s) given as inputs.
  * @param {string|string[]} texts Texts to be translated.
- * @param {import('./text2text-generation.js').Text2TextGenerationConfig} [options] Tokenizer options (`padding`, `truncation`) and additional keyword arguments to pass along to the generate method of the model.
+ * @param {import('./text2text-generation.js').Text2TextGenerationConfig & {src_lang?: string, tgt_lang?: string}} [options] Tokenizer options (`padding`, `truncation`), language codes, and generation options.
  * @returns {Promise<TranslationOutput>}
  *
  * @typedef {TextPipelineConstructorArgs & TranslationPipelineCallback & Disposable} TranslationPipelineType
@@ -24,6 +25,17 @@ import { Text2TextGenerationPipeline } from './text2text-generation.js';
 
 /**
  * Translates text from one language to another.
+ *
+ * **Example:** VersorMT greedy translation between two of `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, `ro`.
+ * `max_new_tokens` overrides `max_length` (512 tokens including BOS). Set `no_repeat_ngram_size` to 0 to disable trigram blocking.
+ *
+ * ```javascript
+ * import { pipeline } from '@huggingface/transformers';
+ * const translate = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX', { dtype: 'q4f16' });
+ * await translate('Where is the train station?', { src_lang: 'en', tgt_lang: 'pl' });
+ * // [{ translation_text: 'Gdzie jest stacja kolejowa?' }]
+ * await translate.dispose();
+ * ```
  *
  * **Example:** Multilingual translation with `Xenova/nllb-200-distilled-600M`.
  *
@@ -74,10 +86,16 @@ import { Text2TextGenerationPipeline } from './text2text-generation.js';
  * ```
  */
 export class TranslationPipeline
-    extends /** @type {new (options: TextPipelineConstructorArgs) => TranslationPipelineType} */ (
+    extends /** @type {new (options: TextPipelineConstructorArgs) => TranslationPipelineType & { _call(texts: string|string[], options: object): Promise<TranslationOutput> }} */ (
         /** @type {any} */ (Text2TextGenerationPipeline)
     )
 {
     /** @type {'translation_text'} */
     _key = 'translation_text';
+
+    /** @type {TranslationPipelineCallback} */
+    async _call(texts, options = {}) {
+        if (this.model.config.model_type !== 'versormt') return super._call(texts, options);
+        return translateVersorMT(this.model, this.tokenizer, texts, options);
+    }
 }

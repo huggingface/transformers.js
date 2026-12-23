@@ -18,9 +18,14 @@ export const MODEL_TYPES = {
     VoxtralRealtime: 16,
     MultimodalEncoder: 17,
     GradiumPhononTTS: 18,
+    VersorMT: 19,
 };
 
 export const MODEL_SESSION_CONFIG = {
+    [MODEL_TYPES.VersorMT]: {
+        sessions: () => ({ encoder: 'encoder', decoder: 'decoder' }),
+        cache_sessions: { encoder: true, decoder: true },
+    },
     [MODEL_TYPES.DecoderOnly]: {
         sessions: (config, options) => ({ model: options.model_file_name ?? 'model' }),
         cache_sessions: { model: true },
