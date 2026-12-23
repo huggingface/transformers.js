@@ -122,6 +122,7 @@ function getNormalizedConfig(config) {
         case 'gpt_oss':
         case 'llama':
         case 'llama4_text':
+        case 'nanbeige':
         case 'nanochat':
         case 'apertus':
         case 'arcee':
@@ -416,6 +417,14 @@ export function getCacheNames(config, options) {
         const num_kv_shared_layers = c.num_kv_shared_layers ?? 0;
         const num_kv_layers = num_hidden_layers - num_kv_shared_layers;
 
+        for (let i = 0; i < num_kv_layers; ++i) {
+            names.add(`${pkv_prefix}.${i}.key`);
+            names.add(`${pkv_prefix}.${i}.value`);
+        }
+        return names;
+    } else if (config.model_type === 'nanbeige') {
+        const { num_hidden_layers, num_loops } = /** @type {any} */ (config);
+        const num_kv_layers = num_hidden_layers * (num_loops ?? 1);
         for (let i = 0; i < num_kv_layers; ++i) {
             names.add(`${pkv_prefix}.${i}.key`);
             names.add(`${pkv_prefix}.${i}.value`);
