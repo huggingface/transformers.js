@@ -1219,11 +1219,16 @@ export function getPastKeyValues(decoderResults, pastKeyValues) {
                 // Standard cache architecture
                 .replace('present', 'past_key_values');
             const is_encoder_pkv = name.includes('encoder');
-            if (is_encoder_pkv && pastKeyValues) {
+            if (is_encoder_pkv && pastKeyValues?.[newName]) {
                 // Optimization introduced by optimum to reuse past key values.
                 // So, we just replace the constant outputs (`decoderResults[name]`) with the previous past key values.
                 // https://github.com/huggingface/optimum/blob/0bf2c05fb7e1182b52d21b703cfc95fd9e4ea3dc/optimum/onnxruntime/base.py#L677-L704
                 pkvs[newName] = pastKeyValues[newName];
+
+                // The new outputs are never used, so free their GPU buffers.
+                if (decoderResults[name].location === 'gpu-buffer') {
+                    decoderResults[name].dispose();
+                }
             } else {
                 pkvs[newName] = decoderResults[name];
             }

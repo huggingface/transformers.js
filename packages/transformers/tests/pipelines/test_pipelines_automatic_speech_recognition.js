@@ -1,5 +1,6 @@
 import { pipeline, AutomaticSpeechRecognitionPipeline } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
+import { jest } from "@jest/globals";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -7,6 +8,82 @@ const PIPELINE_ID = "automatic-speech-recognition";
 
 export default () => {
   describe("Automatic Speech Recognition", () => {
+    describe("Cohere ASR v2", () => {
+      // The fixture emits `word` until the incoming self-cache has seven positions, then EOS.
+      const model_id = "nico-martin/tiny-cohere-ast-v2-test";
+      /** @type {AutomaticSpeechRecognitionPipeline} */
+      let pipe;
+      beforeAll(async () => {
+        pipe = await pipeline(PIPELINE_ID, model_id, DEFAULT_MODEL_OPTIONS);
+      }, MAX_MODEL_LOAD_TIME);
+      afterAll(async () => {
+        await pipe?.dispose();
+      }, MAX_MODEL_DISPOSE_TIME);
+
+      it(
+        "generate returns the alignment logits",
+        async () => {
+          const inputs = await pipe.processor(new Float32Array(2721));
+          const { sequences, past_key_values, alignment_logits } = await pipe.model.generate({ ...inputs, return_alignment_logits: true });
+          expect(sequences.tolist()[0].slice(6)).toEqual([1n, 1n, 3n]);
+          expect(sequences.tolist()).toEqual((await pipe.model.generate(inputs)).tolist());
+          expect(alignment_logits.word_timestamp_logits.dims).toEqual([1, 3, 4]); // 80 ms frames
+          expect(alignment_logits.word_boundary_logits.dims).toEqual([1, 17, 2]); // 10 ms frames
+          expect(past_key_values["past_key_values.0.encoder.key"].dims[2]).toBe(3);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
+        "default",
+        async () => {
+          expect(await pipe(new Float32Array(4000))).toEqual({ text: "word word" });
+          expect(await pipe(new Float32Array(100))).toEqual({ text: "" }); // shorter than a frame
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
+        "word timestamps of long and batched audio",
+        async () => {
+          const { config } = pipe.processor.feature_extractor;
+          const original_config = { ...config };
+          const run_encoder = jest.spyOn(pipe.model.sessions.model, "run");
+          try {
+            // Split the audio every 4000 samples
+            Object.assign(config, { max_audio_clip_s: 4001 / 16000, overlap_chunk_second: 2 / 16000 });
+
+            const audio = new Float32Array(8000);
+            const output = await pipe(audio, { return_timestamps: "word" });
+            expect(run_encoder).toHaveBeenCalledTimes(2); // once per chunk
+            expect(output).toEqual({
+              text: "word word word word",
+              chunks: [
+                { text: "word", timestamp: [0, 0.08] },
+                { text: "word", timestamp: [0.16, 0.25] },
+                { text: "word", timestamp: [0.25, 0.33] },
+                { text: "word", timestamp: [0.41, 0.5] },
+              ],
+            });
+
+            const batched = await pipe([audio, new Float32Array(4000)], { return_timestamps: true });
+            expect(batched).toEqual([output, { text: "word word", chunks: output.chunks.slice(0, 2) }]);
+          } finally {
+            Object.assign(config, original_config);
+            run_encoder.mockRestore();
+          }
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it("rejects unsupported options", async () => {
+        const audio = new Float32Array(4000);
+        await expect(pipe(audio, { return_timestamps: "char" })).rejects.toThrow(/word-level/);
+        await expect(pipe(audio, { language: "invalid" })).rejects.toThrow(/language/);
+        await expect(pipe(audio, { transcript_mode: "invalid" })).rejects.toThrow(/transcript_mode/);
+      });
+    });
+
     describe("whisper (tiny-random)", () => {
       const model_id = "Xenova/tiny-random-WhisperForConditionalGeneration";
       const SAMPLING_RATE = 16000;
