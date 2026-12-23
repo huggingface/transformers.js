@@ -58,16 +58,21 @@ class FallbackDecodeStream {
     /**
      * @param {PreTrainedTokenizer} tokenizer
      * @param {Object} decode_kwargs
-     * @param {boolean} preserve_ids Whether an override can reinterpret IDs before decoding.
+     * @param {boolean} custom Whether an override can reinterpret IDs before decoding.
      */
-    constructor(tokenizer, decode_kwargs, preserve_ids) {
+    constructor(tokenizer, decode_kwargs, custom) {
         this.tokenizer = tokenizer;
-        this.preserve_ids = preserve_ids;
-
-        // Clean-up can span multiple pieces of text, so it is applied separately.
+        this.preserve_ids = custom;
         this.clean_up =
             decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
-        this.decode_kwargs = { ...decode_kwargs, clean_up_tokenization_spaces: false };
+
+        // Defer if a later token can rewrite text or clean-up must precede a custom transformation.
+        const { decoder, model } = tokenizer._tokenizerJSON;
+        this.buffered =
+            (custom && this.clean_up) ||
+            (decoder && model?.end_of_word_suffix) ||
+            (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders));
+        this.decode_kwargs = this.buffered ? decode_kwargs : { ...decode_kwargs, clean_up_tokenization_spaces: false };
 
         /** @type {bigint[]} */
         this.context_ids = []; // Tokens which produced the last piece of text
@@ -79,7 +84,12 @@ class FallbackDecodeStream {
 
     /** @param {bigint[]} ids */
     step(ids) {
-        // An ignored ID must not interrupt a run of byte tokens.
+        if (this.buffered) {
+            for (const id of ids) this.pending_ids.push(id);
+            return '';
+        }
+        // A custom decoder can remap an ignored row, but don't interrupt a pending byte run.
+        const can_remap_row = this.preserve_ids && this.pending_ids.length === 0;
         let last_token;
         for (const id of ids) {
             const token = effective_token(this.tokenizer, id, this.decode_kwargs.skip_special_tokens);
@@ -87,7 +97,7 @@ class FallbackDecodeStream {
             if (token != null || this.preserve_ids) this.pending_ids.push(id);
             if (token != null) last_token = token;
         }
-        if (last_token == null) return '';
+        if (last_token == null && !can_remap_row) return '';
 
         // Consecutive byte tokens are decoded together, and an invalid one replaces all of them (even those which formed
         // complete characters), so wait for the last one.
@@ -104,6 +114,7 @@ class FallbackDecodeStream {
     }
 
     finish() {
+        if (this.buffered) return this.pending_ids.length ? this.tokenizer.decode(this.pending_ids, this.decode_kwargs) : '';
         const text = this.pending_ids.length > 0 ? this.decode_pending() : '';
         return this.settle(text, true);
     }
@@ -170,40 +181,12 @@ function create_decode_stream(tokenizer, decode_kwargs) {
         if (stream) return stream;
     }
 
-    // Applying clean-up to the output of an override would reverse the order of operations.
-    const clean_up = decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
-    const { decoder, model } = tokenizer._tokenizerJSON;
     // Whisper delegates plain text to the base decoder, so clean-up can run incrementally.
     const plain_whisper =
         tokenizer.decode === WhisperTokenizer.prototype.decode &&
         tokenizer.decode_single === decode_single &&
         !decode_kwargs.decode_with_timestamps;
-    if (
-        (overridden && !plain_whisper && clean_up) ||
-        // Suffix replacement runs after the decoder and can span multiple tokens.
-        (decoder && model?.end_of_word_suffix) ||
-        (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders))
-    ) {
-        return new BufferedDecodeStream(tokenizer, decode_kwargs);
-    }
     return new FallbackDecodeStream(tokenizer, decode_kwargs, overridden && !plain_whisper);
-}
-
-class BufferedDecodeStream {
-    constructor(tokenizer, decode_kwargs) {
-        this.tokenizer = tokenizer;
-        this.decode_kwargs = decode_kwargs;
-        this.pending_ids = [];
-    }
-
-    step(ids) {
-        for (const id of ids) this.pending_ids.push(id);
-        return '';
-    }
-
-    finish() {
-        return this.pending_ids.length ? this.tokenizer.decode(this.pending_ids, this.decode_kwargs) : '';
-    }
 }
 
 // Timestamp tokens separate chunks, but can fall inside a UTF-8 character. Probe byte
@@ -424,10 +407,7 @@ export class WhisperTextStreamer extends TextStreamer {
             if (offset >= 0) {
                 const time = offset * this.time_precision;
                 if (this.waiting_for_timestamp) {
-                    if (
-                        this.decode_stream instanceof FallbackDecodeStream ||
-                        this.decode_stream instanceof BufferedDecodeStream
-                    ) {
+                    if (this.decode_stream instanceof FallbackDecodeStream) {
                         this.on_finalized_text(finish_whisper_chunk(this.decode_stream), false);
                     } else if (this.decode_stream) {
                         const text = this.decode_stream.finish();
