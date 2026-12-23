@@ -531,10 +531,12 @@ describe("Streamers", () => {
       [{}, [1000n, 47249n], [222n], "😀"],
       [clean_up, [1000n, 47249n], [222n], "😀"],
       [timestamps, [1000n, 47249n], [222n], "😀"],
-      [clean_up, [1000n, 47249n], [222n], "😀", true],
+      [clean_up, [1000n, 47249n], [222n], "😀", "delegate"],
+      [clean_up, [47249n], [1000n], "ale", "decode"],
+      [clean_up, [47249n], [1000n], "ale", "decode_single"],
       [clean_up, [1000n, 30325n], [222n], " 😀"],
       [clean_up, [1000n, 172n, 253n, 246n], [222n], "😀"],
-      [clean_up, [1000n, 220n], [13n], ".", false, ["ale", " "]],
+      [clean_up, [1000n, 220n], [13n], ".", null, ["ale", " "]],
       // A token may complete one character and start the next, even repeatedly.
       [{}, [1000n, 10310n, 21253n], [222n, 222n], "业退"],
       [timestamps, [1000n, 10310n, 21253n], [222n, 222n], "业退"],
@@ -542,9 +544,15 @@ describe("Streamers", () => {
       [timestamps, [1000n, 10310n, 21253n, 47490n, 47490n], [222n, 222n], "业驶橶怀"],
     ])(
       "keeps Whisper text in its chunk across row layouts (%j, %p, case %#)",
-      async (decode_kwargs, first, second, expected, delegate = false, prefix = ["ale"]) => {
+      async (decode_kwargs, first, second, expected, override = null, prefix = ["ale"]) => {
         const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
-        if (delegate) tokenizer.decode = tokenizer.decode.bind(tokenizer);
+        if (override === "delegate") {
+          tokenizer.decode = tokenizer.decode.bind(tokenizer);
+        } else if (override) {
+          const original = tokenizer[override].bind(tokenizer);
+          const remap = (id) => (Number(id) === 47249 ? 1000n : id);
+          tokenizer[override] = (ids, ...args) => original(ids.map(remap), ...args);
+        }
         const ts = BigInt(tokenizer.timestamp_begin);
         for (const rows of [[first], one_by_one(first)]) {
           const events = [];

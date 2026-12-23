@@ -189,11 +189,19 @@ function create_decode_stream(tokenizer, decode_kwargs) {
     return new FallbackDecodeStream(tokenizer, decode_kwargs, overridden && !plain_whisper);
 }
 
-// Timestamp tokens separate chunks, but can fall inside a UTF-8 character. Probe byte
-// boundaries without clean-up or custom transformations, then decode the complete IDs
-// through the original stream so its clean-up and override order is preserved.
+// Timestamp tokens separate chunks, but can fall inside a UTF-8 character.
 function finish_whisper_chunk(stream) {
     const { pending_ids, tokenizer, decode_kwargs } = stream;
+    // An override can remap a partial byte token to complete text. Check its output
+    // first, just as step() does for incremental decoding.
+    if (stream.buffered && stream.preserve_ids && pending_ids.length) {
+        const text = stream.finish();
+        if (!text.endsWith('\uFFFD')) {
+            stream.pending_ids = [];
+            return text;
+        }
+    }
+
     // At most three bytes of one UTF-8 character can be incomplete, but one token
     // may finish a preceding character and start another. Check each link once.
     const suffix = [];
