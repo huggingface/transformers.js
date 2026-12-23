@@ -743,6 +743,17 @@ const output = await summarizer(text, {
 
 Translates text from one language to another.
 
+**Example:** VersorMT greedy translation between two of `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, `ro`.
+`max_new_tokens` overrides `max_length` (512 tokens including BOS). Set `no_repeat_ngram_size` to 0 to disable trigram blocking.
+
+```javascript
+import { pipeline } from '@huggingface/transformers';
+const translate = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX', { dtype: 'q4f16' });
+await translate('Where is the train station?', { src_lang: 'en', tgt_lang: 'pl' });
+// [{ translation_text: 'Gdzie jest stacja kolejowa?' }]
+await translate.dispose();
+```
+
 **Example:** Multilingual translation with `Xenova/nllb-200-distilled-600M`.
 
 See the [FLORES-200 language list](https://github.com/facebookresearch/flores/blob/main/flores200/README.md#languages-in-flores-200)

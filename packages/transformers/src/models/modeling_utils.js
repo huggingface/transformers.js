@@ -105,6 +105,7 @@ export { MODEL_TYPES } from './session_config.js';
  */
 const MODEL_RUNTIME_CONFIG = {
     [MODEL_TYPES.GradiumPhononTTS]: { can_generate: true },
+    [MODEL_TYPES.VersorMT]: { can_generate: true },
     [MODEL_TYPES.DecoderOnly]: {
         can_generate: true,
         forward: decoder_forward,
