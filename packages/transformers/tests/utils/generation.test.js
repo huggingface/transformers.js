@@ -593,7 +593,35 @@ describe("Streamers", () => {
       MAX_TEST_EXECUTION_TIME,
     );
 
-    const sequence_tokenizer = (decoder, model = {}) =>
+    it.each([
+      [[10310n, 21253n], "业退"],
+      [[10310n, 21253n, 47490n, 47490n], "业驶橶怀"],
+    ])(
+      "keeps connected Whisper tokens together across timestamps (%p)",
+      async (connected, expected) => {
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        const ts = BigInt(tokenizer.timestamp_begin);
+        const left = [1000n, ...connected];
+        for (const decode_kwargs of [{}, { ...clean_up, decode_with_timestamps: true }]) {
+          for (const rows of [[left], one_by_one(left)]) {
+            const chunks = [];
+            const streamer = new WhisperTextStreamer(tokenizer, {
+              decode_kwargs,
+              on_chunk_start: () => chunks.push(""),
+              callback_function: (text) => (chunks[chunks.length - 1] += text),
+            });
+            for (const row of [[ts], ...rows, [ts + 10n], [ts + 10n], [222n, 222n], [ts + 20n]]) {
+              streamer.put([row]);
+            }
+            streamer.end();
+            expect(chunks).toEqual(["ale", expected]);
+          }
+        }
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    const sequence_tokenizer = (decoder, model = {}, config = {}) =>
       new PreTrainedTokenizer(
         {
           normalizer: null,
@@ -603,8 +631,34 @@ describe("Streamers", () => {
           model: { type: "BPE", merges: [], vocab: { a: 0, b: 1, "<0xF0>": 2, "<0x+9>": 3 }, ...model },
           decoder,
         },
-        {},
+        config,
       );
+
+    it.each([
+      ["config-only special", 1n, {}, { additional_special_tokens: ["a"] }],
+      ["visible", 1n, {}, {}],
+      ["unmapped", 999n, {}, {}],
+      ["mapped", 999n, { unk_token: "a" }, {}],
+    ])("uses effective byte boundaries around %s tokens", (_, middle, model, config) => {
+      const decoder = { type: "Sequence", decoders: [{ type: "ByteFallback" }, { type: "Fuse" }] };
+      const tokenizer = sequence_tokenizer(decoder, { vocab: { "<0x41>": 0, a: 1, "<0xF0>": 2 }, ...model }, config);
+      const ids = [0n, middle, 2n];
+      for (const skip_special_tokens of [true, false]) {
+        for (const rows of [[ids], one_by_one(ids), [ids.slice(0, 2), [2n]]]) {
+          const raw = [];
+          let text = "";
+          const streamer = new TextStreamer(tokenizer, {
+            skip_special_tokens,
+            token_callback_function: (row) => raw.push(row),
+            callback_function: (chunk) => (text += chunk),
+          });
+          for (const row of rows) streamer.put([row]);
+          expect(raw).toEqual(rows);
+          streamer.end();
+          expect(text).toBe(tokenizer.decode(ids, { skip_special_tokens }));
+        }
+      }
+    });
 
     it("defers end-of-word suffix replacement across fused tokens", () => {
       const model = { vocab: { "a</": 0, "w>": 1, c: 2 }, end_of_word_suffix: "</w>" };

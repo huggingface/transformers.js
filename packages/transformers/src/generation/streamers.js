@@ -27,6 +27,12 @@ import { PreTrainedTokenizer } from '../tokenization_utils.js';
 // Byte tokens (e.g. "<0xF0>") of tokenizers with a `ByteFallback` decoder.
 const BYTE_TOKEN_REGEX = /^<0x[+0-9A-Fa-f][0-9A-Fa-f]>$/;
 
+// id_to_token alone misses unknown-token mapping and config-only special tokens.
+// Use the same tokenizers.js lookup as decode() before deciding on byte boundaries.
+function effective_token(tokenizer, id, skip_special_tokens) {
+    return tokenizer._tokenizer['decode_tokens']([id], skip_special_tokens)[0];
+}
+
 // The end of the text, if clean-up may still change it: a space, followed only by characters which can occur before the
 // last character of a pattern below (or nothing, if there is no such space).
 const UNSETTLED_REGEX = /(?: [ 'nver]*)?$/;
@@ -55,7 +61,6 @@ class FallbackDecodeStream {
      */
     constructor(tokenizer, decode_kwargs) {
         this.tokenizer = tokenizer;
-        this.skipped_ids = new Set(decode_kwargs.skip_special_tokens ? tokenizer.all_special_ids : []);
 
         // Clean-up can span multiple pieces of text, so it is applied separately.
         this.clean_up =
@@ -72,13 +77,18 @@ class FallbackDecodeStream {
 
     /** @param {bigint[]} ids */
     step(ids) {
-        const new_ids = ids.filter((id) => !this.skipped_ids.has(Number(id)));
-        if (new_ids.length === 0) return '';
-        this.pending_ids = this.pending_ids.concat(new_ids);
+        // An ignored ID must not interrupt a run of byte tokens.
+        let last_token;
+        for (const id of ids) {
+            const token = effective_token(this.tokenizer, id, this.decode_kwargs.skip_special_tokens);
+            if (token == null) continue;
+            last_token = token;
+            this.pending_ids.push(id);
+        }
+        if (last_token == null) return '';
 
         // Consecutive byte tokens are decoded together, and an invalid one replaces all of them (even those which formed
         // complete characters), so wait for the last one.
-        const last_token = this.tokenizer._tokenizer.id_to_token(Number(new_ids.at(-1)));
         if (BYTE_TOKEN_REGEX.test(last_token)) return '';
 
         const text = this.decode_pending();
@@ -199,24 +209,26 @@ class BufferedDecodeStream {
 // through the original stream so its clean-up and override order is preserved.
 function finish_whisper_chunk(stream) {
     const { pending_ids, tokenizer, decode_kwargs } = stream;
-    // At most three bytes of a UTF-8 character can be incomplete. Find the shortest
-    // suffix that leaves bytes in the decoder, even if earlier starts were invalid.
+    // At most three bytes of one UTF-8 character can be incomplete, but one token
+    // may finish a preceding character and start another. Check each link once.
     const suffix = [];
-    const special_ids = decode_kwargs.skip_special_tokens ? tokenizer.all_special_ids : [];
     let end = pending_ids.length;
     for (let i = end - 1; i >= 0 && suffix.length < 3; --i) {
         const id = Number(pending_ids[i]);
-        if (special_ids.includes(id) || !tokenizer._tokenizer.id_to_token(id)) continue;
+        if (!effective_token(tokenizer, id, decode_kwargs.skip_special_tokens)) continue;
         suffix.unshift(id);
         const bytes = tokenizer._tokenizer.decode_stream({
             skip_special_tokens: decode_kwargs.skip_special_tokens,
             clean_up_tokenization_spaces: false,
         });
         if (!bytes) break;
-        bytes.step(suffix);
+        const text = bytes.step(suffix);
         if (bytes.finish()) {
             end = i;
-            break;
+            // An orphaned continuation at the front can belong to the preceding
+            // token. Probe that prefix without replaying the suffix we just found.
+            if (!text.startsWith('\uFFFD')) break;
+            suffix.length = 0;
         }
     }
     const carry = pending_ids.splice(end);
@@ -248,8 +260,12 @@ export class BaseStreamer {
 const stdout_write = apis.IS_PROCESS_AVAILABLE ? (x) => process.stdout.write(x) : (x) => console.log(x);
 
 /**
- * Simple text streamer that prints the token(s) to stdout as soon as they are decoded.
- * Characters split across multiple tokens are only printed once complete.
+ * Streams complete characters to `callback_function` (stdout by default).
+ *
+ * When a decoder sequence can rewrite earlier text, fallback decoding replaces word
+ * suffixes, or clean-up must run before a custom decoder, the streamer retains token
+ * IDs and delivers the text at `end()`. `token_callback_function` still receives
+ * each input row immediately, except for a prompt skipped with `skip_prompt`.
  */
 export class TextStreamer extends BaseStreamer {
     /**
@@ -287,7 +303,7 @@ export class TextStreamer extends BaseStreamer {
     }
 
     /**
-     * Receives tokens, decodes them, and prints them to stdout as soon as they are decoded.
+     * Receives a row of tokens and delivers any text that is ready to display.
      * @param {bigint[][]} value
      */
     put(value) {
