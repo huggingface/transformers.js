@@ -208,7 +208,8 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
     _split_words(text, language) {
         const { normalizer, decoder } = this.tokenizer._tokenizer;
         if (!has_no_spaces(text, language)) {
-            return normalizer(text).split(WORD_START_TOKEN);
+            const normalized = normalizer?.(text) ?? text.replaceAll(' ', WORD_START_TOKEN);
+            return normalized.split(WORD_START_TOKEN);
         }
 
         const words = [];
