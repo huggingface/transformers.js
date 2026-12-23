@@ -160,7 +160,7 @@ function create_decode_stream(tokenizer, decode_kwargs) {
 
     // Applying clean-up to the output of an override would reverse the order of operations.
     const clean_up = decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
-    const decoder = tokenizer._tokenizerJSON.decoder;
+    const { decoder, model } = tokenizer._tokenizerJSON;
     // Whisper delegates plain text to the base decoder, so clean-up can run incrementally.
     const plain_whisper =
         tokenizer.decode === WhisperTokenizer.prototype.decode &&
@@ -168,6 +168,8 @@ function create_decode_stream(tokenizer, decode_kwargs) {
         !decode_kwargs.decode_with_timestamps;
     if (
         (overridden && !plain_whisper && clean_up) ||
+        // Suffix replacement runs after the decoder and can span multiple tokens.
+        (decoder && model?.end_of_word_suffix) ||
         (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders))
     ) {
         return new BufferedDecodeStream(tokenizer, decode_kwargs);
@@ -197,23 +199,25 @@ class BufferedDecodeStream {
 // through the original stream so its clean-up and override order is preserved.
 function finish_whisper_chunk(stream) {
     const { pending_ids, tokenizer, decode_kwargs } = stream;
+    // At most three bytes of a UTF-8 character can be incomplete. Find the shortest
+    // suffix that leaves bytes in the decoder, even if earlier starts were invalid.
+    const suffix = [];
+    const special_ids = decode_kwargs.skip_special_tokens ? tokenizer.all_special_ids : [];
     let end = pending_ids.length;
-    while (end) {
+    for (let i = end - 1; i >= 0 && suffix.length < 3; --i) {
+        const id = Number(pending_ids[i]);
+        if (special_ids.includes(id) || !tokenizer._tokenizer.id_to_token(id)) continue;
+        suffix.unshift(id);
         const bytes = tokenizer._tokenizer.decode_stream({
             skip_special_tokens: decode_kwargs.skip_special_tokens,
             clean_up_tokenization_spaces: false,
         });
         if (!bytes) break;
-        bytes.step(pending_ids.slice(0, end));
-        if (!bytes.finish()) break;
-
-        // A single token can contain both a space and the start of a character.
-        // Keep it intact, along with any skipped special tokens after it.
-        if (decode_kwargs.skip_special_tokens) {
-            const special_ids = tokenizer.all_special_ids;
-            while (end && special_ids.includes(Number(pending_ids[end - 1]))) --end;
+        bytes.step(suffix);
+        if (bytes.finish()) {
+            end = i;
+            break;
         }
-        if (end) --end;
     }
     const carry = pending_ids.splice(end);
     const text = stream.finish();
@@ -336,6 +340,10 @@ export class TextStreamer extends BaseStreamer {
  *  - A new token is generated (callback_function)
  *  - A chunk ends (on_chunk_end)
  *  - The stream is finalized (on_finalize)
+ *
+ * Text clean-up runs independently for each timestamped chunk. For example, a period at the
+ * start of a chunk cannot remove a space from the preceding chunk, so joined text may differ
+ * from decoding all tokens at once. An incomplete UTF-8 character carries over to the next chunk.
  */
 export class WhisperTextStreamer extends TextStreamer {
     /**
