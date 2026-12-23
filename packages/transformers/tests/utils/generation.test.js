@@ -10,6 +10,7 @@ import {
 
   // Other
   TextStreamer,
+  WhisperTextStreamer,
   DynamicCache,
   StoppingCriteria,
   random,
@@ -17,6 +18,7 @@ import {
   Tensor,
 } from "../../src/transformers.js";
 import { getPastKeyValues } from "../../src/models/modeling_utils.js";
+import { PreTrainedTokenizer } from "../../src/tokenization_utils.js";
 import { Tensor as ONNXTensor } from "onnxruntime-node";
 
 import { init, MAX_TEST_EXECUTION_TIME, MAX_MODEL_LOAD_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
@@ -523,6 +525,181 @@ describe("Streamers", () => {
       MAX_TEST_EXECUTION_TIME,
     );
 
+    const timestamps = { ...clean_up, decode_with_timestamps: true };
+    it.each([
+      [clean_up, [1000n], [1000n], "ale"],
+      [{}, [1000n, 47249n], [222n], "😀"],
+      [clean_up, [1000n, 47249n], [222n], "😀"],
+      [timestamps, [1000n, 47249n], [222n], "😀"],
+      [clean_up, [1000n, 47249n], [222n], "😀", "delegate"],
+      [clean_up, [47249n], [1000n], "ale", "decode"],
+      [clean_up, [47249n], [1000n], "ale", "decode_single"],
+      [clean_up, [1000n, 30325n], [222n], " 😀"],
+      [clean_up, [1000n, 172n, 253n, 246n], [222n], "😀"],
+      [clean_up, [1000n, 220n], [13n], ".", null, ["ale", " "]],
+      // A token may complete one character and start the next, even repeatedly.
+      [{}, [1000n, 10310n, 21253n], [222n, 222n], "业退"],
+      [timestamps, [1000n, 10310n, 21253n], [222n, 222n], "业退"],
+      [{}, [1000n, 10310n, 21253n, 47490n, 47490n], [222n, 222n], "业驶橶怀"],
+      [timestamps, [1000n, 10310n, 21253n, 47490n, 47490n], [222n, 222n], "业驶橶怀"],
+    ])(
+      "keeps Whisper text in its chunk across row layouts (%j, %p, case %#)",
+      async (decode_kwargs, first, second, expected, override = null, prefix = ["ale"]) => {
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        if (override === "delegate") {
+          tokenizer.decode = tokenizer.decode.bind(tokenizer);
+        } else if (override) {
+          const original = tokenizer[override].bind(tokenizer);
+          const remap = (id) => (Number(id) === 47249 ? 1000n : id);
+          tokenizer[override] = (ids, ...args) => original(ids.map(remap), ...args);
+        }
+        const ts = BigInt(tokenizer.timestamp_begin);
+        for (const rows of [[first], one_by_one(first)]) {
+          const events = [];
+          const streamer = new WhisperTextStreamer(tokenizer, {
+            decode_kwargs,
+            on_chunk_start: () => events.push("start"),
+            callback_function: (text) => events.push(text),
+            on_chunk_end: () => events.push("end"),
+            on_finalize: () => events.push("finalize"),
+          });
+          for (const row of [[ts], ...rows, [ts + 10n], [ts + 10n], second, [ts + 20n]]) {
+            streamer.put([row]);
+          }
+          streamer.end();
+          expect(events).toEqual(["start", ...prefix, "end", "start", expected, "end", "finalize"]);
+        }
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "only probes the unfinished UTF-8 suffix when closing a Whisper chunk",
+      async () => {
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        const create = tokenizer._tokenizer.decode_stream.bind(tokenizer._tokenizer);
+        let probed = 0;
+        tokenizer._tokenizer.decode_stream = (options) => {
+          const stream = create(options);
+          const step = stream.step.bind(stream);
+          stream.step = (ids) => {
+            probed += ids.length;
+            return step(ids);
+          };
+          return stream;
+        };
+        const events = [];
+        const streamer = new WhisperTextStreamer(tokenizer, {
+          callback_function: (text) => events.push(text),
+          on_chunk_end: () => events.push("end"),
+        });
+        const ts = BigInt(tokenizer.timestamp_begin);
+        streamer.put([[ts]]);
+        streamer.put([Array(448).fill(47249n)]);
+        streamer.put([[ts + 10n]]);
+        expect(probed).toBeLessThanOrEqual(6);
+        streamer.put([[ts + 10n]]);
+        streamer.put([[222n]]);
+        streamer.put([[ts + 20n]]);
+        streamer.end();
+        expect(events).toEqual(["\uFFFD".repeat(447), "end", "😀", "end"]);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    const sequence_tokenizer = (decoder, model = {}, config = {}) =>
+      new PreTrainedTokenizer(
+        {
+          normalizer: null,
+          pre_tokenizer: null,
+          post_processor: null,
+          added_tokens: [],
+          model: { type: "BPE", merges: [], vocab: { a: 0, b: 1, "<0xF0>": 2, "<0x+9>": 3 }, ...model },
+          decoder,
+        },
+        config,
+      );
+
+    it.each([
+      ["config-only special", 1n, {}, { additional_special_tokens: ["a"] }],
+      ["visible", 1n, {}, {}],
+      ["unmapped", 999n, {}, {}],
+      ["mapped", 999n, { unk_token: "a" }, {}],
+    ])("uses effective byte boundaries around %s tokens", (_, middle, model, config) => {
+      const decoder = { type: "Sequence", decoders: [{ type: "ByteFallback" }, { type: "Fuse" }] };
+      const tokenizer = sequence_tokenizer(decoder, { vocab: { "<0x41>": 0, a: 1, "<0xF0>": 2 }, ...model }, config);
+      const ids = [0n, middle, 2n];
+      for (const skip_special_tokens of [true, false]) {
+        for (const rows of [[ids], one_by_one(ids), [ids.slice(0, 2), [2n]]]) {
+          const raw = [];
+          let text = "";
+          const streamer = new TextStreamer(tokenizer, {
+            skip_special_tokens,
+            token_callback_function: (row) => raw.push(row),
+            callback_function: (chunk) => (text += chunk),
+          });
+          for (const row of rows) streamer.put([row]);
+          expect(raw).toEqual(rows);
+          streamer.end();
+          expect(text).toBe(tokenizer.decode(ids, { skip_special_tokens }));
+        }
+      }
+    });
+
+    it.each(["decode", "decode_single"])("preserves IDs remapped by a custom %s", (method) => {
+      const tokenizer = sequence_tokenizer(
+        { type: "Sequence", decoders: [{ type: "Fuse" }] },
+        { vocab: { a: 0, b: 1, x: 2 } },
+        { additional_special_tokens: ["x"] },
+      );
+      const original = tokenizer[method].bind(tokenizer);
+      tokenizer[method] = (ids, ...args) => original(ids.map((id) => (Number(id) === 1 ? id : 0n)), ...args);
+      for (const middle of [2n, 999n]) {
+        expect(expect_to_match_decode(tokenizer, [middle], { clean_up_tokenization_spaces: false })).toBe("a");
+        const ids = [1n, middle, 1n];
+        expect(tokenizer.decode(ids, { skip_special_tokens: true })).toBe("bab");
+        expect_to_match_decode(tokenizer, ids, { clean_up_tokenization_spaces: false });
+      }
+    });
+
+    it("defers end-of-word suffix replacement across fused tokens", () => {
+      const model = { vocab: { "a</": 0, "w>": 1, c: 2 }, end_of_word_suffix: "</w>" };
+      const tokenizer = sequence_tokenizer({ type: "Sequence", decoders: [{ type: "Fuse" }] }, model);
+      expect(tokenizer.decode([0, 1, 2])).toBe("a c");
+      expect_to_match_decode(tokenizer, [0, 1, 2]);
+    });
+
+    const fuse = { type: "Fuse" };
+    const bytes = { type: "ByteFallback" };
+    it.each(["decode", "decode_single"])("buffers byte runs created by a custom %s with clean-up disabled", (method) => {
+      const model = { vocab: { "<0x41>": 0, x: 1, "<0xF0>": 2 } };
+      const options = { skip_special_tokens: true, clean_up_tokenization_spaces: false };
+      for (const decoder of [bytes, { type: "Sequence", decoders: [bytes, fuse] }]) {
+        const tokenizer = sequence_tokenizer(decoder, model, { additional_special_tokens: ["x"] });
+        const original = tokenizer[method].bind(tokenizer);
+        const remap = (id) => (Number(id) === 1 ? 0n : id);
+        tokenizer[method] = (ids, ...args) => original(ids.map(remap), ...args);
+        const ids = [1n, 2n];
+        expect(tokenizer.decode(ids, options)).toBe("\uFFFD\uFFFD");
+        expect(expect_to_match_decode(tokenizer, ids, options)).toBe("");
+      }
+    });
+
+    const replace = (from, content) => ({ type: "Replace", pattern: { String: from }, content });
+    // name, stages, token IDs, final text, text emitted before end()
+    it.each([
+      ["identity", undefined, [0, 1], "ab", "ab"],
+      ["local strip", [{ type: "Strip", content: "a", start: 0, stop: 1 }], [1, 1], "bb", "bb"],
+      ["leading strip", [fuse, { type: "Strip", content: "a", start: 2, stop: 0 }], [1, 0, 0], "baa", ""],
+      ["signed byte", [bytes, fuse], [3, 2], "\uFFFD\uFFFD", ""],
+      ["replacement byte", [replace("a", "<0x41>"), bytes, fuse], [0, 2], "\uFFFD\uFFFD", ""],
+      ["rewrite across tokens", [fuse, replace("ab", "X")], [0, 1], "X", ""],
+    ])("streams Sequence (%s)", (_, decoders, ids, expected, before_end) => {
+      const tokenizer = sequence_tokenizer({ type: "Sequence", decoders });
+      expect(tokenizer.decode(ids)).toBe(expected);
+      expect(expect_to_match_decode(tokenizer, ids)).toBe(before_end);
+    });
+
     it.each(["decode", "decode_single"])(
       "respects a custom tokenizer %s",
       async (method) => {
@@ -533,6 +710,9 @@ describe("Streamers", () => {
         };
         const { before_end } = stream(tokenizer, one_by_one(tokenizer.encode("hello world")));
         expect(before_end).toBe("HELLO WORLD");
+        const ids = [258, 705, 82]; // he 's
+        expect(tokenizer.decode(ids, clean_up)).toBe("HE'S");
+        expect_to_match_decode(tokenizer, ids, clean_up);
       },
       MAX_TEST_EXECUTION_TIME,
     );
