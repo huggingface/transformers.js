@@ -660,6 +660,21 @@ describe("Streamers", () => {
       }
     });
 
+    it.each(["decode", "decode_single"])("preserves IDs remapped by a custom %s", (method) => {
+      const tokenizer = sequence_tokenizer(
+        { type: "Sequence", decoders: [{ type: "Fuse" }] },
+        { vocab: { a: 0, b: 1, x: 2 } },
+        { additional_special_tokens: ["x"] },
+      );
+      const original = tokenizer[method].bind(tokenizer);
+      tokenizer[method] = (ids, ...args) => original(ids.map((id) => (Number(id) === 1 ? id : 0n)), ...args);
+      for (const middle of [2n, 999n]) {
+        const ids = [1n, middle, 1n];
+        expect(tokenizer.decode(ids, { skip_special_tokens: true })).toBe("bab");
+        expect_to_match_decode(tokenizer, ids, { clean_up_tokenization_spaces: false });
+      }
+    });
+
     it("defers end-of-word suffix replacement across fused tokens", () => {
       const model = { vocab: { "a</": 0, "w>": 1, c: 2 }, end_of_word_suffix: "</w>" };
       const tokenizer = sequence_tokenizer({ type: "Sequence", decoders: [{ type: "Fuse" }] }, model);

@@ -58,9 +58,11 @@ class FallbackDecodeStream {
     /**
      * @param {PreTrainedTokenizer} tokenizer
      * @param {Object} decode_kwargs
+     * @param {boolean} preserve_ids Whether an override can reinterpret IDs before decoding.
      */
-    constructor(tokenizer, decode_kwargs) {
+    constructor(tokenizer, decode_kwargs, preserve_ids) {
         this.tokenizer = tokenizer;
+        this.preserve_ids = preserve_ids;
 
         // Clean-up can span multiple pieces of text, so it is applied separately.
         this.clean_up =
@@ -81,9 +83,9 @@ class FallbackDecodeStream {
         let last_token;
         for (const id of ids) {
             const token = effective_token(this.tokenizer, id, this.decode_kwargs.skip_special_tokens);
-            if (token == null) continue;
-            last_token = token;
-            this.pending_ids.push(id);
+            // Use effective tokens for byte boundaries, but let overrides see the original IDs.
+            if (token != null || this.preserve_ids) this.pending_ids.push(id);
+            if (token != null) last_token = token;
         }
         if (last_token == null) return '';
 
@@ -184,7 +186,7 @@ function create_decode_stream(tokenizer, decode_kwargs) {
     ) {
         return new BufferedDecodeStream(tokenizer, decode_kwargs);
     }
-    return new FallbackDecodeStream(tokenizer, decode_kwargs);
+    return new FallbackDecodeStream(tokenizer, decode_kwargs, overridden && !plain_whisper);
 }
 
 class BufferedDecodeStream {
