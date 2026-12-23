@@ -529,24 +529,30 @@ describe("Streamers", () => {
       [clean_up, [1000n], [1000n], ["start", "ale", "end", "start", "ale", "end", "finalize"]],
       [{}, [1000n, 47249n], [222n], ["start", "ale", "end", "start", "😀", "end", "finalize"]],
       [clean_up, [1000n, 47249n], [222n], ["start", "ale", "end", "start", "😀", "end", "finalize"]],
+      [{ ...clean_up, decode_with_timestamps: true }, [1000n, 47249n], [222n], ["start", "ale", "end", "start", "😀", "end", "finalize"]],
+      [clean_up, [1000n, 47249n], [222n], ["start", "ale", "end", "start", "😀", "end", "finalize"], true],
+      [clean_up, [1000n, 30325n], [222n], ["start", "ale", "end", "start", " 😀", "end", "finalize"]],
     ])(
-      "keeps complete Whisper text in its chunk and carries incomplete bytes across timestamps (%j, %p)",
-      async (decode_kwargs, first, second, expected) => {
+      "keeps Whisper text in its chunk across row layouts (%j, %p, case %#)",
+      async (decode_kwargs, first, second, expected, delegate = false) => {
         const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
-        const events = [];
-        const streamer = new WhisperTextStreamer(tokenizer, {
-          decode_kwargs,
-          on_chunk_start: () => events.push("start"),
-          callback_function: (text) => events.push(text),
-          on_chunk_end: () => events.push("end"),
-          on_finalize: () => events.push("finalize"),
-        });
+        if (delegate) tokenizer.decode = tokenizer.decode.bind(tokenizer);
         const ts = BigInt(tokenizer.timestamp_begin);
-        for (const id of [ts, ...first, ts + 10n, ts + 10n, ...second, ts + 20n]) {
-          streamer.put([[id]]);
+        for (const rows of [[first], one_by_one(first)]) {
+          const events = [];
+          const streamer = new WhisperTextStreamer(tokenizer, {
+            decode_kwargs,
+            on_chunk_start: () => events.push("start"),
+            callback_function: (text) => events.push(text),
+            on_chunk_end: () => events.push("end"),
+            on_finalize: () => events.push("finalize"),
+          });
+          for (const row of [[ts], ...rows, [ts + 10n], [ts + 10n], second, [ts + 20n]]) {
+            streamer.put([row]);
+          }
+          streamer.end();
+          expect(events).toEqual(expected);
         }
-        streamer.end();
-        expect(events).toEqual(expected);
       },
       MAX_TEST_EXECUTION_TIME,
     );

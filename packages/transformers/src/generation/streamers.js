@@ -170,16 +170,55 @@ function create_decode_stream(tokenizer, decode_kwargs) {
         (overridden && !plain_whisper && clean_up) ||
         (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders))
     ) {
-        const pending = [];
-        return {
-            step(ids) {
-                for (const id of ids) pending.push(id);
-                return '';
-            },
-            finish: () => (pending.length ? tokenizer.decode(pending, decode_kwargs) : ''),
-        };
+        return new BufferedDecodeStream(tokenizer, decode_kwargs);
     }
     return new FallbackDecodeStream(tokenizer, decode_kwargs);
+}
+
+class BufferedDecodeStream {
+    constructor(tokenizer, decode_kwargs) {
+        this.tokenizer = tokenizer;
+        this.decode_kwargs = decode_kwargs;
+        this.pending_ids = [];
+    }
+
+    step(ids) {
+        for (const id of ids) this.pending_ids.push(id);
+        return '';
+    }
+
+    finish() {
+        return this.pending_ids.length ? this.tokenizer.decode(this.pending_ids, this.decode_kwargs) : '';
+    }
+}
+
+// Timestamp tokens separate chunks, but can fall inside a UTF-8 character. Probe byte
+// boundaries without clean-up or custom transformations, then decode the complete IDs
+// through the original stream so its clean-up and override order is preserved.
+function finish_whisper_chunk(stream) {
+    const { pending_ids, tokenizer, decode_kwargs } = stream;
+    let end = pending_ids.length;
+    while (end) {
+        const bytes = tokenizer._tokenizer.decode_stream({
+            skip_special_tokens: decode_kwargs.skip_special_tokens,
+            clean_up_tokenization_spaces: false,
+        });
+        if (!bytes) break;
+        bytes.step(pending_ids.slice(0, end));
+        if (!bytes.finish()) break;
+
+        // A single token can contain both a space and the start of a character.
+        // Keep it intact, along with any skipped special tokens after it.
+        if (decode_kwargs.skip_special_tokens) {
+            const special_ids = tokenizer.all_special_ids;
+            while (end && special_ids.includes(Number(pending_ids[end - 1]))) --end;
+        }
+        if (end) --end;
+    }
+    const carry = pending_ids.splice(end);
+    const text = stream.finish();
+    stream.pending_ids = carry;
+    return text;
 }
 
 /**
@@ -359,9 +398,11 @@ export class WhisperTextStreamer extends TextStreamer {
             if (offset >= 0) {
                 const time = offset * this.time_precision;
                 if (this.waiting_for_timestamp) {
-                    // Settle clean-up at the timestamp, but retain bytes of a split character.
-                    if (this.decode_stream instanceof FallbackDecodeStream) {
-                        this.on_finalized_text(this.decode_stream.settle('', true), false);
+                    if (
+                        this.decode_stream instanceof FallbackDecodeStream ||
+                        this.decode_stream instanceof BufferedDecodeStream
+                    ) {
+                        this.on_finalized_text(finish_whisper_chunk(this.decode_stream), false);
                     } else if (this.decode_stream) {
                         const text = this.decode_stream.finish();
                         this.decode_stream = null;
