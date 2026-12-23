@@ -17,6 +17,7 @@ import {
   Tensor,
 } from "../../src/transformers.js";
 import { getPastKeyValues } from "../../src/models/modeling_utils.js";
+import { PreTrainedTokenizer } from "../../src/tokenization_utils.js";
 import { Tensor as ONNXTensor } from "onnxruntime-node";
 
 import { init, MAX_TEST_EXECUTION_TIME, MAX_MODEL_LOAD_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
@@ -523,6 +524,25 @@ describe("Streamers", () => {
       MAX_TEST_EXECUTION_TIME,
     );
 
+    it("holds text that a decoder can rewrite across token boundaries", () => {
+      const tokenizer = new PreTrainedTokenizer(
+        {
+          normalizer: null,
+          pre_tokenizer: null,
+          post_processor: null,
+          added_tokens: [],
+          model: { type: "BPE", merges: [], vocab: { a: 0, b: 1 } },
+          decoder: {
+            type: "Sequence",
+            decoders: [{ type: "Fuse" }, { type: "Replace", pattern: { String: "ab" }, content: "X" }],
+          },
+        },
+        {},
+      );
+      expect(tokenizer.decode([0, 1])).toBe("X");
+      expect(expect_to_match_decode(tokenizer, [0, 1])).toBe("");
+    });
+
     it.each(["decode", "decode_single"])(
       "respects a custom tokenizer %s",
       async (method) => {
@@ -533,6 +553,9 @@ describe("Streamers", () => {
         };
         const { before_end } = stream(tokenizer, one_by_one(tokenizer.encode("hello world")));
         expect(before_end).toBe("HELLO WORLD");
+        const ids = [258, 705, 82]; // he 's
+        expect(tokenizer.decode(ids, clean_up)).toBe("HE'S");
+        expect_to_match_decode(tokenizer, ids, clean_up);
       },
       MAX_TEST_EXECUTION_TIME,
     );

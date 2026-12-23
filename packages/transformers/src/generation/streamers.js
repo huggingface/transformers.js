@@ -115,6 +115,22 @@ class FallbackDecodeStream {
     }
 }
 
+// Once tokens are combined, a subsequent rewrite can change text we've already emitted.
+// Keep streaming common byte-fallback sequences with token-local replacements and a leading strip.
+function can_stream_sequence(decoders) {
+    let combined = false;
+    for (const { type, stop } of decoders) {
+        if (type === 'Fuse' || (type === 'ByteFallback' && !combined)) {
+            combined = true;
+        } else if (type === 'Strip' && !stop) {
+            continue;
+        } else if (type !== 'Replace' || combined) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * @param {PreTrainedTokenizer} tokenizer
  * @param {Object} decode_kwargs
@@ -123,11 +139,26 @@ class FallbackDecodeStream {
 function create_decode_stream(tokenizer, decode_kwargs) {
     // The native stream bypasses these methods, so it can only be used if they aren't overridden.
     const { decode, decode_single } = PreTrainedTokenizer.prototype;
-    const native_stream =
-        tokenizer.decode === decode && tokenizer.decode_single === decode_single
-            ? tokenizer._tokenizer.decode_stream(decode_kwargs)
-            : null;
-    return native_stream ?? new FallbackDecodeStream(tokenizer, decode_kwargs);
+    const overridden = tokenizer.decode !== decode || tokenizer.decode_single !== decode_single;
+    if (!overridden) {
+        const stream = tokenizer._tokenizer.decode_stream(decode_kwargs);
+        if (stream) return stream;
+    }
+
+    // Applying clean-up to the output of an override would reverse the order of operations.
+    const clean_up = decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
+    const decoder = tokenizer._tokenizerJSON.decoder;
+    if ((overridden && clean_up) || (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders))) {
+        const pending = [];
+        return {
+            step(ids) {
+                for (const id of ids) pending.push(id);
+                return '';
+            },
+            finish: () => (pending.length ? tokenizer.decode(pending, decode_kwargs) : ''),
+        };
+    }
+    return new FallbackDecodeStream(tokenizer, decode_kwargs);
 }
 
 /**
