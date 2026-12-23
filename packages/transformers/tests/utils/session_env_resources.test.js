@@ -1,73 +1,370 @@
 import { jest } from "@jest/globals";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
-import { CrossOriginStorage } from "../../src/utils/cache/CrossOriginStorageCache.js";
 import { env, resolveEnv } from "../../src/env.js";
 import { FileCache } from "../../src/utils/cache/FileCache.js";
 import { AssetLoadingContext } from "../../src/utils/hub/AssetLoadingContext.js";
-import { getModelJSON } from "../../src/utils/hub.js";
+import { getModelFile, getModelJSON } from "../../src/utils/hub.js";
 import { Pipeline, getSessionEnv, prepareImages, prepareAudios } from "../../src/pipelines/_base.js";
 
 describe("Session-scoped resource loading", () => {
   describe("Cross-origin storage", () => {
     const originalCaches = globalThis.caches;
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const settings = {
+      experimental_useCrossOriginStorage: true, allowLocalModels: true, localModelPath: "/models/",
+      useFS: false, useCustomCache: false, useBrowserCache: false, useFSCache: false,
+    };
+    const saved = Object.fromEntries(Object.keys(settings).map((key) => [key, env[key]]));
+    const OLD = "1".repeat(64);
+    const NEW = "2".repeat(64);
+    const gitId = (text) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+    const hash = createHash("sha256").update("{}").digest("hex");
+    const pair = `${hash} ${gitId("{}")}`;
+    const git = (text = "{}", rfilename = "config.json") => ({ rfilename, blobId: gitId(text) });
+    const lfs = (sha256, rfilename = "model.onnx") => ({ rfilename, lfs: { sha256 } });
+    const listing = (...siblings) => jest.fn(async () => Response.json({ siblings }));
+    const file = (path, revision = "main", repo = "model") => `https://huggingface.co/org/${repo}/resolve/${revision}/${path}`;
+    const api = (revision = "main", repo = "model") => `https://huggingface.co/api/models/org/${repo}/revision/${revision}?blobs=true`;
+    const config = file("config.json");
+    const weights = file("model.onnx");
+    const read = async (cache, url) => (await cache.match(url))?.text();
+    const metadata = new Map();
+    const storage = new Map();
+    const seed = (hashes, blobs = {}, revision) => metadata.set(api(revision), JSON.stringify({ hashes, blobs }));
+    let Cache, getFileHandle;
 
-    beforeEach(() => {
+    // Each page shares in-flight lookups, while only the two stores survive a new visit.
+    async function newPage() {
+      await jest.isolateModulesAsync(async () => {
+        Cache = (await import("../../src/utils/cache/CrossOriginStorageCache.js")).CrossOriginStorage;
+      });
+    }
+
+    beforeEach(async () => {
+      await newPage();
+      Object.assign(env, settings);
+      metadata.clear();
+      storage.clear();
       globalThis.caches = {
         open: async () => ({
-          match: async () => undefined,
-          put: async () => {},
+          match: async (key) => metadata.has(key) ? new Response(metadata.get(key)) : undefined,
+          put: async (key, response) => metadata.set(key, await response.text()),
+          delete: async (key) => metadata.delete(key),
         }),
       };
-    });
-
-    afterAll(() => {
-      globalThis.caches = originalCaches;
-    });
-
-    it("should pass the session fetch to cross-origin storage", async () => {
-      const fetch = jest.fn(async () => new Response("version https://git-lfs.github.com/spec/v1\noid sha256:abc123\n"));
-      const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-      const originalExperimental = env.experimental_useCrossOriginStorage;
-      const originalUseBrowserCache = env.useBrowserCache;
-      const originalUseFSCache = env.useFSCache;
-      const originalUseCustomCache = env.useCustomCache;
-
-      Object.defineProperty(globalThis, "navigator", {
-        configurable: true,
-        // `CrossOriginStorage.isAvailable()` requires `getFileHandle()`; reject to simulate a cache miss.
-        value: { crossOriginStorage: { getFileHandle: async () => Promise.reject(new Error("NotFoundError")) } },
+      getFileHandle = jest.fn(async ({ value }, { create } = {}) => {
+        if (!create && !storage.has(value)) throw new Error("NotFoundError");
+        return {
+          getFile: async () => storage.get(value),
+          createWritable: async () => {
+            const chunks = [];
+            return { write: (chunk) => chunks.push(chunk), close: () => storage.set(value, new Blob(chunks)) };
+          },
+        };
       });
-      env.experimental_useCrossOriginStorage = true;
-      env.useBrowserCache = false;
-      env.useFSCache = false;
-      env.useCustomCache = false;
-
-      try {
-        const cache = await new AssetLoadingContext({ env: { fetch } }).getCache();
-
-        await expect(cache.match("https://huggingface.co/org/model/resolve/main/model.onnx")).resolves.toBeUndefined();
-        expect(fetch).toHaveBeenCalledWith("https://huggingface.co/org/model/raw/main/model.onnx");
-      } finally {
-        env.experimental_useCrossOriginStorage = originalExperimental;
-        env.useBrowserCache = originalUseBrowserCache;
-        env.useFSCache = originalUseFSCache;
-        env.useCustomCache = originalUseCustomCache;
-        if (navigatorDescriptor) {
-          Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
-        } else {
-          delete globalThis.navigator;
-        }
-      }
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: { crossOriginStorage: { getFileHandle } } });
     });
 
-    it("should use the scoped fetch for LFS pointer lookups", async () => {
-      const fetch = jest.fn(async () => new Response("version https://git-lfs.github.com/spec/v1\noid sha256:abc123\n"));
-      const cache = new CrossOriginStorage({ fetch });
+    afterEach(() => {
+      Object.assign(env, saved);
+      globalThis.caches = originalCaches;
+      if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+      else delete globalThis.navigator;
+    });
 
-      await cache.match("https://huggingface.co/org/model/resolve/main/model.onnx");
+    // Wait for background work, including cases where no metadata should be published.
+    async function put(cache, url, text) {
+      const store = jest.spyOn(cache, "_processAndStore");
+      await cache.put(url, new Response(text));
+      await store.mock.results[0].value;
+    }
 
-      expect(fetch).toHaveBeenCalledWith("https://huggingface.co/org/model/raw/main/model.onnx");
+    it.each([
+      ["main", 1],
+      ["a".repeat(40), 0],
+    ])("serves stored weights immediately and refreshes %s at most once", async (revision, requests) => {
+      seed({ "model.onnx": OLD }, {}, revision);
+      storage.set(OLD, new Blob(["old"]));
+      const fetch = jest.fn(() => new Promise(() => {}));
+      for (let i = 0; i < 2; i++) {
+        expect(await read(new Cache({ fetch }), file("model.onnx", revision))).toBe("old");
+      }
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual(requests ? [api()] : []);
+    });
+
+    it("uses the refreshed hash when storing overwritten weights", async () => {
+      seed({ "model.onnx": OLD });
+      const cache = new Cache({ fetch: listing(lfs(NEW)) });
+      expect(await cache.match(weights)).toBeUndefined();
+      await cache.put(weights, new Response("new"));
+      expect(storage.has(OLD)).toBe(false);
+      expect(await storage.get(NEW).text()).toBe("new");
+      expect(JSON.parse(metadata.get(api()))).toEqual({ hashes: { "model.onnx": NEW }, blobs: {} });
+    });
+
+    it("keeps unchanged Git files offline while refreshing overwritten weights across visits", async () => {
+      const first = new Cache({ fetch: listing(git(), lfs(OLD)) });
+      expect(await first.match(config)).toBeUndefined();
+      await put(first, config, "{}");
+      expect(metadata.get(config)).toBe(pair);
+      storage.set(OLD, new Blob(["old"]));
+      storage.set(NEW, new Blob(["new"]));
+
+      await newPage();
+      const warm = new Cache({ fetch: listing(git(), lfs(NEW)) });
+      const refresh = jest.spyOn(warm, "_fetchListing");
+      expect(await read(warm, config)).toBe("{}");
+      expect(await read(warm, weights)).toBe("old");
+      await refresh.mock.results[0].value;
+
+      await newPage();
+      const fetch = jest.fn();
+      const offline = new Cache({ fetch, allowRemote: false });
+      expect(await read(offline, config)).toBe("{}");
+      expect(await offline.delete(weights)).toBe(false);
+      expect(await read(offline, weights)).toBe("new");
+      metadata.delete(api());
+      expect(await read(offline, config)).toBe("{}");
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("rejects a stale Git record after refresh and replaces it with verified bytes", async () => {
+      seed({}, { "config.json": gitId("old") });
+      metadata.set(config, `${OLD} ${gitId("old")}`);
+      storage.set(OLD, new Blob(["old"]));
+      const fetch = listing(git());
+      const warm = new Cache({ fetch });
+      const refresh = jest.spyOn(warm, "_fetchListing");
+      expect(await read(warm, config)).toBe("old");
+      await refresh.mock.results[0].value;
+      await newPage();
+      const next = new Cache({ fetch });
+      expect(await next.match(config)).toBeUndefined();
+      await put(next, config, "{}");
+      expect(metadata.get(config)).toBe(pair);
+      expect(await read(next, config)).toBe("{}");
+    });
+
+    it.each([["old", "new"], ["new", "old"]])("skips writes when Git lists %s but downloads %s", async (listed, body) => {
+      metadata.set(config, pair);
+      await put(new Cache({ fetch: listing(git(listed)) }), config, body);
+      expect(metadata.get(config)).toBe(pair);
+      expect(getFileHandle).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["missing", undefined],
+      ["non-array", {}],
+      ["all-invalid", [null, { ...git(), blobId: [gitId("{}")] }, lfs([OLD])]],
+    ])("preserves warm entries and allows cold retries for %s siblings", async (_, siblings) => {
+      const fetch = async () => Response.json({ siblings });
+      storage.set(OLD, new Blob(["old"]));
+      expect(await new Cache({ fetch }).match(weights)).toBeUndefined();
+      expect(metadata.has(api())).toBe(false);
+      expect(await read(new Cache({ fetch: listing(lfs(OLD)) }), weights)).toBe("old");
+
+      await newPage();
+      const stored = metadata.get(api());
+      const warm = new Cache({ fetch });
+      const refresh = jest.spyOn(warm, "_fetchListing");
+      expect(await read(warm, weights)).toBe("old");
+      await expect(refresh.mock.results[0].value).resolves.toBeNull();
+      expect(metadata.get(api())).toBe(stored);
+      await newPage();
+      expect(await read(new Cache({ allowRemote: false }), weights)).toBe("old");
+    });
+
+    it("skips invalid siblings without treating malformed LFS entries as Git files", async () => {
+      const fetch = listing(
+        null, git("{}", ""), git("{}", 42), { ...git("{}", "bad"), lfs: {} },
+        { ...git(), blobId: gitId("{}").toUpperCase() }, lfs(NEW),
+      );
+      storage.set(NEW, new Blob(["new"]));
+      expect(await read(new Cache({ fetch }), weights)).toBe("new");
+      expect(JSON.parse(metadata.get(api()))).toEqual({ hashes: { "model.onnx": NEW }, blobs: { "config.json": gitId("{}") } });
+    });
+
+    it("treats an empty listing as authoritative even with a legacy record", async () => {
+      metadata.set(weights, OLD);
+      storage.set(OLD, new Blob(["old"]));
+      const cache = new Cache({ fetch: listing() });
+      expect(await cache.match(weights)).toBeUndefined();
+      await cache.put(weights, new Response("new"));
+      expect(getFileHandle).not.toHaveBeenCalled();
+      expect(JSON.parse(metadata.get(api()))).toEqual({ hashes: {}, blobs: {} });
+    });
+
+    it("allows legacy reads but no Hub writes when the listing request fails", async () => {
+      const cache = new Cache({ fetch: async () => { throw new TypeError("offline"); } });
+      expect(await cache.match(weights)).toBeUndefined();
+      await cache.put(weights, new Response("new"));
+      expect(getFileHandle).not.toHaveBeenCalled();
+      expect(metadata.size).toBe(0);
+      metadata.set(weights, OLD);
+      storage.set(OLD, new Blob(["old"]));
+      expect(await read(cache, weights)).toBe("old");
+      await cache.put(weights, new Response("new"));
+      expect(metadata.get(weights)).toBe(OLD);
+      expect(storage.size).toBe(1);
+    });
+
+    it("verifies legacy bytes once after another file populates the listing", async () => {
+      metadata.set(config, hash);
+      storage.set(hash, new Blob(["{}"]));
+      storage.set(NEW, new Blob(["new"]));
+      const fetch = listing(git(), lfs(NEW));
+      const offline = new Cache({ fetch, allowRemote: false });
+      const verify = jest.spyOn(offline, "_getGitBlobId");
+      expect(await read(offline, config)).toBe("{}");
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await read(new Cache({ fetch }), weights)).toBe("new");
+      getFileHandle.mockClear();
+      const response = await offline.match(config);
+      expect(response.headers.get("Content-Length")).toBe("2");
+      expect(await response.text()).toBe("{}");
+      expect(getFileHandle).toHaveBeenCalledTimes(1);
+      expect(getFileHandle).toHaveBeenCalledWith({ algorithm: "SHA-256", value: hash });
+      expect(metadata.get(config)).toBe(pair);
+      expect(await read(offline, config)).toBe("{}");
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["absent", undefined, undefined], ["malformed", "invalid", undefined],
+      ["extra space", `${hash}  ${gitId("{}")}`, undefined], ["missing bytes", hash, undefined],
+      ["stale", hash, "old"],
+    ])("rejects an unusable Git record: %s", async (_, record, bytes) => {
+      seed({}, { "config.json": gitId("{}") });
+      if (record) metadata.set(config, record);
+      if (bytes) storage.set(hash, new Blob([bytes]));
+      const cache = new Cache({ allowRemote: false });
+      expect(await cache.match(config)).toBeUndefined();
+      expect(metadata.get(config)).toBe(record);
+      if (record !== hash) expect(getFileHandle).not.toHaveBeenCalled();
+    });
+
+    it("keeps verified legacy bytes readable when the metadata write fails", async () => {
+      seed({}, { "config.json": gitId("{}") });
+      metadata.set(config, hash);
+      storage.set(hash, new Blob(["{}"]));
+      const cache = new Cache({ allowRemote: false });
+      jest.spyOn(await cache._getHashCache(), "put").mockRejectedValue(new Error("QuotaExceededError"));
+      expect(await read(cache, config)).toBe("{}");
+      expect(metadata.get(config)).toBe(hash);
+      expect(await read(cache, config)).toBe("{}");
+    });
+
+    it.each([false, true])("deletes only the exact URL without a lookup (upgraded: %s)", async (upgrade) => {
+      const revision = "refs%2Fpr%2F1";
+      const url = file("my%20config.json", revision);
+      const versioned = `${url}?v=2`;
+      seed({}, { "my config.json": gitId("{}") }, revision);
+      metadata.set(url, hash);
+      metadata.set(versioned, hash);
+      storage.set(hash, new Blob(["{}"]));
+      const fetch = jest.fn();
+      const offline = new Cache({ fetch, allowRemote: false });
+      if (upgrade) expect(await read(offline, versioned)).toBe("{}");
+      expect(metadata.get(versioned)).toBe(upgrade ? pair : hash);
+      expect(await new Cache({ fetch }).delete(versioned)).toBe(true);
+      expect(await offline.match(versioned)).toBeUndefined();
+      expect(metadata.get(url)).toBe(hash);
+      expect(await read(offline, url)).toBe("{}");
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("stores and deletes bare hashes for non-Hub URLs", async () => {
+      const url = "https://example.org/config.json";
+      const fetch = jest.fn();
+      const cache = new Cache({ fetch });
+      await put(cache, url, "{}");
+      expect(metadata.get(url)).toBe(hash);
+      expect(await read(cache, url)).toBe("{}");
+      expect(await cache.delete(url)).toBe(true);
+      expect(await cache.match(url)).toBeUndefined();
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("shares attempts across files and retries only with a new remote fetch", async () => {
+      const both = (fetch) => Promise.all([weights, config].map((url) => read(new Cache({ fetch }), url)));
+      const failed = jest.fn(async () => new Response(null, { status: 503 }));
+      await both(failed);
+      await both(failed);
+      expect(failed).toHaveBeenCalledTimes(1);
+      const fetch = listing(lfs(NEW), lfs(NEW, "config.json"));
+      storage.set(NEW, new Blob(["new"]));
+      expect(await new Cache({ fetch, allowRemote: false }).match(weights)).toBeUndefined();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await both(fetch)).toEqual(["new", "new"]);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const other = jest.fn();
+      expect(await read(new Cache({ fetch: other }), weights)).toBe("new");
+      expect(other).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["local_files_only", { local_files_only: true }],
+      ["env.allowRemoteModels=false", { env: { allowRemoteModels: false } }],
+    ])("uses only stored listings with %s", async (_, options) => {
+      const fetch = listing(lfs(NEW));
+      seed({ "model.onnx": OLD });
+      storage.set(OLD, new Blob(["old"]));
+      const cache = await new AssetLoadingContext({ ...options, env: { ...options.env, fetch } }).getCache();
+      expect(cache.allowRemote).toBe(false);
+      expect(await read(cache, weights)).toBe("old");
+      expect(fetch).not.toHaveBeenCalled();
+      await new Cache({ fetch }).put(weights, new Response("new"));
+      expect(fetch).toHaveBeenCalledWith(api(), expect.anything());
+    });
+
+    it("retries with another session fetch without downloading cached weights", async () => {
+      const load = (fetch) => getModelFile("org/retry", "model.onnx", true, { env: { fetch, allowLocalModels: false } });
+      const failed = jest.fn(async () => { throw new TypeError("offline"); });
+      const endpoint = api("main", "retry");
+      await expect(load(failed)).rejects.toThrow("offline");
+      expect(failed.mock.calls.map(([url]) => url)).toEqual([endpoint, file("model.onnx", "main", "retry")]);
+      storage.set(NEW, new Blob(["new"]));
+      const fetch = listing(lfs(NEW));
+      expect(new TextDecoder().decode(await load(fetch))).toBe("new");
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([endpoint]);
+    });
+
+    it("keeps the current tokenizer URL after refreshing an obsolete entry", async () => {
+      const name = "tokenizer_config.json";
+      const url = file(name);
+      const current = `${url}?__transformersjs_cache_version=1`;
+      metadata.set(url, hash);
+      storage.set(hash, new Blob(["{}"]));
+      const fetch = jest.fn(async (key) => {
+        if (key === api()) return Response.json({ siblings: [git("{}", name)] });
+        return key === url ? new Response("{}") : new Response(null, { status: 404 });
+      });
+      const load = (local_files_only) => getModelFile("org/model", name, true, { local_files_only, env: { fetch } });
+      expect(new TextDecoder().decode(await load(false))).toBe("{}");
+      expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({ cache: "reload" }));
+      for (let i = 0; i < 100 && !metadata.has(current); i++) await new Promise((resolve) => setTimeout(resolve, 1));
+      expect(metadata.get(current)).toBe(pair);
+      fetch.mockClear();
+      expect(new TextDecoder().decode(await load(true))).toBe("{}");
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("cleans up distinct aliases that point to the same bytes", async () => {
+      const fetch = jest.fn();
+      const context = new AssetLoadingContext({ env: { fetch } });
+      const cache = await context.getCache();
+      const resource = context.resolve("org/distinct", "tokenizer_config.json", cache);
+      metadata.set(resource.localPath, hash);
+      metadata.set(resource.localCacheKey, hash);
+      storage.set(hash, new Blob(["{}"]));
+      await context.cleanup(cache, resource, resource.localCacheKey);
+      expect(metadata.has(resource.localPath)).toBe(false);
+      expect(metadata.get(resource.localCacheKey)).toBe(hash);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(getFileHandle).toHaveBeenCalledTimes(1);
     });
   });
 
