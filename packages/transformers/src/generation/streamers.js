@@ -119,12 +119,17 @@ class FallbackDecodeStream {
 // Keep streaming common byte-fallback sequences with token-local replacements and a leading strip.
 function can_stream_sequence(decoders) {
     let combined = false;
-    for (const { type, stop } of decoders) {
-        if (type === 'Fuse' || (type === 'ByteFallback' && !combined)) {
-            combined = true;
+    let may_create_bytes = false;
+    for (const { type, stop, content } of decoders ?? []) {
+        if (type === 'Replace' && !combined) {
+            // The fallback detects bytes from raw tokens. Replacements that insert whitespace
+            // (e.g. Llama's "▁" → " ") cannot turn a non-byte token into "<0xHH>".
+            if (!/\s/.test(content)) may_create_bytes = true;
         } else if (type === 'Strip' && !stop) {
-            continue;
-        } else if (type !== 'Replace' || combined) {
+            may_create_bytes = true;
+        } else if (type === 'Fuse' || (type === 'ByteFallback' && !combined && !may_create_bytes)) {
+            combined = true;
+        } else {
             return false;
         }
     }
@@ -338,6 +343,12 @@ export class WhisperTextStreamer extends TextStreamer {
             if (offset >= 0) {
                 const time = offset * this.time_precision;
                 if (this.waiting_for_timestamp) {
+                    // Flush deferred text inside its chunk without finalizing the whole stream.
+                    if (this.decode_stream) {
+                        const text = this.decode_stream.finish();
+                        this.decode_stream = null;
+                        this.on_finalized_text(text, false);
+                    }
                     this.on_chunk_end?.(time);
                 } else {
                     this.on_chunk_start?.(time);

@@ -10,6 +10,7 @@ import {
 
   // Other
   TextStreamer,
+  WhisperTextStreamer,
   DynamicCache,
   StoppingCriteria,
   random,
@@ -524,21 +525,60 @@ describe("Streamers", () => {
       MAX_TEST_EXECUTION_TIME,
     );
 
-    it("holds text that a decoder can rewrite across token boundaries", () => {
-      const tokenizer = new PreTrainedTokenizer(
+    it(
+      "emits cleaned Whisper text before closing each timestamped chunk",
+      async () => {
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        const events = [];
+        const streamer = new WhisperTextStreamer(tokenizer, {
+          decode_kwargs: clean_up,
+          on_chunk_start: () => events.push("start"),
+          callback_function: (text) => events.push(text),
+          on_chunk_end: () => events.push("end"),
+          on_finalize: () => events.push("finalize"),
+        });
+        const ts = BigInt(tokenizer.timestamp_begin);
+        for (const id of [ts, 1000n, ts + 10n, ts + 10n, 1000n, ts + 20n]) {
+          streamer.put([[id]]);
+        }
+        streamer.end();
+        expect(events).toEqual(["start", "ale", "end", "start", "ale", "end", "finalize"]);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    const sequence_tokenizer = (decoder) =>
+      new PreTrainedTokenizer(
         {
           normalizer: null,
           pre_tokenizer: null,
           post_processor: null,
           added_tokens: [],
-          model: { type: "BPE", merges: [], vocab: { a: 0, b: 1 } },
-          decoder: {
-            type: "Sequence",
-            decoders: [{ type: "Fuse" }, { type: "Replace", pattern: { String: "ab" }, content: "X" }],
-          },
+          model: { type: "BPE", merges: [], vocab: { a: 0, b: 1, "<0xF0>": 2 } },
+          decoder,
         },
         {},
       );
+
+    it("streams a Sequence with no decoders as the identity", () => {
+      const tokenizer = sequence_tokenizer({ type: "Sequence" });
+      expect(expect_to_match_decode(tokenizer, [0, 1])).toBe("ab");
+    });
+
+    it("holds byte tokens created by a replacement before ByteFallback", () => {
+      const tokenizer = sequence_tokenizer({
+        type: "Sequence",
+        decoders: [{ type: "Replace", pattern: { String: "a" }, content: "<0x41>" }, { type: "ByteFallback" }, { type: "Fuse" }],
+      });
+      expect(tokenizer.decode([0, 2])).toBe("\uFFFD\uFFFD");
+      expect(expect_to_match_decode(tokenizer, [0, 2])).toBe("");
+    });
+
+    it("holds text that a decoder can rewrite across token boundaries", () => {
+      const tokenizer = sequence_tokenizer({
+        type: "Sequence",
+        decoders: [{ type: "Fuse" }, { type: "Replace", pattern: { String: "ab" }, content: "X" }],
+      });
       expect(tokenizer.decode([0, 1])).toBe("X");
       expect(expect_to_match_decode(tokenizer, [0, 1])).toBe("");
     });
