@@ -18,6 +18,7 @@ export const MODEL_TYPES = {
     VoxtralRealtime: 16,
     MultimodalEncoder: 17,
     GradiumPhononTTS: 18,
+    PromptableSegmentation: 19,
 };
 
 export const MODEL_SESSION_CONFIG = {
@@ -54,6 +55,13 @@ export const MODEL_SESSION_CONFIG = {
     },
     [MODEL_TYPES.MaskGeneration]: {
         sessions: () => ({ model: 'vision_encoder', prompt_encoder_mask_decoder: 'prompt_encoder_mask_decoder' }),
+    },
+    [MODEL_TYPES.PromptableSegmentation]: {
+        sessions: () => ({
+            vision_encoder: 'vision_encoder',
+            text_encoder: 'text_encoder',
+            prompt_decoder: 'prompt_decoder',
+        }),
     },
     [MODEL_TYPES.ImageTextToText]: {
         text_only_sessions: { embed_tokens: 'embed_tokens', decoder_model_merged: 'decoder_model_merged' },
