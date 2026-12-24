@@ -259,6 +259,8 @@ export class ModelRegistry {
     /**
      * Checks if all files for a given model are already cached, with per-file detail.
      * Automatically determines which files are needed using get_files().
+     * Optional files are listed too, and can remain uncached when `allCached` is `true`: for example,
+     * `chat_template.jinja`, unless the model's processor requires it.
      *
      * @param {string} modelId - The model id
      * @param {RegistryOptions} [options] Loading and file-selection options.
@@ -298,6 +300,8 @@ export class ModelRegistry {
     /**
      * Checks if all files for a specific pipeline task are already cached, with per-file detail.
      * Automatically determines which components are needed based on the task.
+     * Optional files are listed too, and can remain uncached when `allCached` is `true`: for example,
+     * `chat_template.jinja`, unless the model's processor requires it.
      *
      * @param {string} task - The pipeline task (e.g., "text-generation", "background-removal")
      * @param {string} modelId - The model id

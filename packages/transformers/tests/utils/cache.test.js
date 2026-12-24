@@ -1,5 +1,6 @@
-import { ModelRegistry } from "../../src/transformers.js";
+import { AutoProcessor, ModelRegistry, PretrainedConfig, env } from "../../src/transformers.js";
 import { getModelFile } from "../../src/utils/hub.js";
+import { AssetLoadingContext } from "../../src/utils/hub/AssetLoadingContext.js";
 
 import { MAX_TEST_EXECUTION_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -107,6 +108,15 @@ describe("Cache", () => {
         async () => {
           const files = await ModelRegistry.get_tokenizer_files(BERT_MODEL_ID);
           expect(files).toEqual(["tokenizer.json", "tokenizer_config.json"]);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
+        "should include a standalone chat template file",
+        async () => {
+          const files = await ModelRegistry.get_tokenizer_files("LiquidAI/LFM3-1.7B");
+          expect(files).toEqual(["tokenizer.json", "tokenizer_config.json", "chat_template.jinja"]);
         },
         MAX_TEST_EXECUTION_TIME,
       );
@@ -379,6 +389,144 @@ describe("Cache", () => {
         },
         MAX_TEST_EXECUTION_TIME,
       );
+    });
+
+    describe("an uncached standalone chat template", () => {
+      // The model and tokenizer files are cached and `tokenizer_config.json` has an inline template,
+      // but the repo's `chat_template.jinja` exists remotely and isn't cached.
+      const MODEL = "test/cached-inline-chat-template";
+      const CACHED = {
+        "config.json": { model_type: "bert", architectures: ["BertModel"] },
+        "onnx/model.onnx": "weights",
+        "tokenizer.json": { model: {} },
+        "tokenizer_config.json": { chat_template: "{{ 'inline' }}" },
+      };
+      const entries = new Map();
+      const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: async () => {} };
+      const options = {
+        config: new PretrainedConfig(CACHED["config.json"]),
+        dtype: "fp32",
+        device: "cpu",
+        env: {
+          allowLocalModels: false,
+          // Only the standalone template exists remotely; every cached file is read from the cache.
+          fetch: async (url) => (String(url).endsWith("chat_template.jinja") ? new Response("{{ 'standalone' }}") : new Response(null, { status: 404 })),
+        },
+      };
+      const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
+      const uncache = (file) => entries.delete(new AssetLoadingContext(options).resolve(MODEL, file, cache).proposedCacheKey);
+
+      beforeEach(() => {
+        Object.assign(env, { useCustomCache: true, customCache: cache });
+        const context = new AssetLoadingContext(options);
+        for (const [file, value] of Object.entries(CACHED)) {
+          entries.set(context.resolve(MODEL, file, cache).proposedCacheKey, typeof value === "string" ? value : JSON.stringify(value));
+        }
+      });
+      afterEach(() => {
+        Object.assign(env, saved);
+        entries.clear();
+      });
+
+      it("stays in the file inventory", async () => {
+        const status = await ModelRegistry.is_cached_files(MODEL, options);
+        expect(status.files).toEqual([...Object.keys(CACHED).map((file) => ({ file, cached: true })), { file: "chat_template.jinja", cached: false }]);
+        expect(status.allCached).toBe(true);
+      });
+
+      it("doesn't make is_cached return false", async () => {
+        expect(await ModelRegistry.is_cached(MODEL, options)).toBe(true);
+        uncache("tokenizer.json");
+        expect(await ModelRegistry.is_cached(MODEL, options)).toBe(false);
+      });
+
+      it("doesn't make is_pipeline_cached return false", async () => {
+        expect(await ModelRegistry.is_pipeline_cached("feature-extraction", MODEL, options)).toBe(true);
+        uncache("tokenizer.json");
+        expect(await ModelRegistry.is_pipeline_cached("feature-extraction", MODEL, options)).toBe(false);
+      });
+    });
+
+    describe("a standalone chat template and the processor", () => {
+      // Every file `image-to-text` needs is cached, except the repo's `chat_template.jinja`.
+      const MODEL = "test/cached-processor-chat-template";
+      const TEMPLATE = "chat_template.jinja";
+      const FILES = {
+        "config.json": { model_type: "gemma3", architectures: ["Gemma3ForConditionalGeneration"], text_config: { model_type: "gemma3_text" } },
+        "generation_config.json": {},
+        "tokenizer.json": { added_tokens: [], normalizer: null, pre_tokenizer: null, post_processor: null, decoder: null, model: { type: "BPE", vocab: { a: 0 }, merges: [] } },
+        "tokenizer_config.json": { tokenizer_class: "GemmaTokenizer", chat_template: "{{ 'inline' }}", boi_token: "<boi>", image_token: "<img>", eoi_token: "<eoi>" },
+        "processor_config.json": { image_seq_length: 1 },
+      };
+      const entries = new Map();
+      const cache = { match: async (key) => (entries.has(key) ? new Response(entries.get(key)) : undefined), put: async () => {} };
+      const online = async (url) => (String(url).endsWith(TEMPLATE) ? new Response("{{ 'standalone' }}") : new Response(null, { status: 404 }));
+      const offline = async () => {
+        throw new TypeError("offline");
+      };
+      const with_fetch = (fetch) => ({ config: new PretrainedConfig(FILES["config.json"]), dtype: "fp32", device: "cpu", env: { allowLocalModels: false, fetch } });
+      const add = (file, value) => entries.set(new AssetLoadingContext(with_fetch(online)).resolve(MODEL, file, cache).proposedCacheKey, value);
+      const add_all = async (processor_class) => {
+        for (const [file, value] of Object.entries(FILES)) add(file, JSON.stringify(value));
+        add("preprocessor_config.json", JSON.stringify({ processor_class, image_processor_type: "Gemma3ImageProcessor" }));
+        for (const file of await ModelRegistry.get_model_files(MODEL, with_fetch(online))) {
+          if (file.startsWith("onnx/")) add(file, "weights");
+        }
+      };
+      const saved = { useCustomCache: env.useCustomCache, customCache: env.customCache };
+
+      beforeEach(() => Object.assign(env, { useCustomCache: true, customCache: cache }));
+      afterEach(() => {
+        Object.assign(env, saved);
+        entries.clear();
+      });
+
+      const expect_ready = async (ready, options) => {
+        expect(await ModelRegistry.is_cached(MODEL, options)).toBe(ready);
+        expect(await ModelRegistry.is_pipeline_cached("image-to-text", MODEL, options)).toBe(ready);
+        for (const status of [await ModelRegistry.is_cached_files(MODEL, options), await ModelRegistry.is_pipeline_cached_files("image-to-text", MODEL, options)]) {
+          expect(status.allCached).toBe(ready);
+          expect(status.files.filter(({ file }) => file === TEMPLATE)).toEqual([{ file: TEMPLATE, cached: ready }]);
+        }
+      };
+
+      for (const [name, fetch] of Object.entries({ online, offline })) {
+        it(`is required by a processor that can't load without it (${name} check)`, async () => {
+          await add_all("Gemma3Processor");
+          const options = with_fetch(fetch);
+
+          await expect_ready(false, options);
+          await expect(AutoProcessor.from_pretrained(MODEL, with_fetch(offline))).rejects.toThrow("offline");
+
+          add(TEMPLATE, "{{ 'standalone' }}");
+          await expect_ready(true, options);
+          const processor = await AutoProcessor.from_pretrained(MODEL, with_fetch(offline));
+          expect(processor.apply_chat_template([])).toBe("standalone");
+        });
+      }
+
+      it("is required even when the tokenizer files aren't selected", async () => {
+        await add_all("Gemma3Processor");
+        const options = { ...with_fetch(online), include_tokenizer: false };
+        expect(await ModelRegistry.is_cached(MODEL, options)).toBe(false);
+        add(TEMPLATE, "{{ 'standalone' }}");
+        expect(await ModelRegistry.is_cached(MODEL, options)).toBe(true);
+      });
+
+      it("stays optional when the pipeline doesn't load the processor", async () => {
+        await add_all("Gemma3Processor");
+        const status = await ModelRegistry.is_pipeline_cached_files("text-generation", MODEL, with_fetch(online));
+        expect(status.files).toContainEqual({ file: TEMPLATE, cached: false });
+        expect(status.allCached).toBe(true);
+        expect(await ModelRegistry.is_pipeline_cached("text-generation", MODEL, with_fetch(online))).toBe(true);
+      });
+
+      it("stays optional for a processor that can load without it", async () => {
+        await add_all("Gemma4Processor");
+        expect(await ModelRegistry.is_pipeline_cached("image-to-text", MODEL, with_fetch(online))).toBe(true);
+        const processor = await AutoProcessor.from_pretrained(MODEL, with_fetch(offline));
+        expect(processor.apply_chat_template([])).toBe("inline");
+      });
     });
 
     describe("get_file_metadata", () => {

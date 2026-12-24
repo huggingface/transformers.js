@@ -43,6 +43,7 @@ import { getModelJSON, getModelText } from './utils/hub.js';
 export class Processor extends Callable {
     static classes = ['image_processor_class', 'tokenizer_class', 'feature_extractor_class'];
     static uses_processor_config = false;
+    /** Whether loading the processor requires `chat_template.jinja`. The cache checks in `ModelRegistry` rely on this. */
     static uses_chat_template_file = false;
 
     /**
