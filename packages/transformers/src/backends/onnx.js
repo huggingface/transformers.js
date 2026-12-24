@@ -353,7 +353,7 @@ export async function runInferenceSession(session, ortFeed, ortFetches = undefin
     return apis.IS_WEB_ENV ? serializeOn(webInferenceChain, run, (next) => (webInferenceChain = next)) : run();
 }
 
-/** Bytes per element for the data types that may appear as model cache states (see `StaticCache`). */
+/** Bytes per element for the data types that may appear as `StaticCache` entries. */
 const GPU_TENSOR_BYTES_PER_ELEMENT = Object.freeze({
     float16: 2,
     float32: 4,

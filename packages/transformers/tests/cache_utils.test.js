@@ -1,4 +1,4 @@
-import { StaticCache, Tensor, AutoModelForCausalLM, AutoTokenizer } from "../src/transformers.js";
+import { StaticCache, Tensor, AutoModelForCausalLM, AutoTokenizer, Lfm2ForCausalLM, PretrainedConfig, GenerationConfig } from "../src/transformers.js";
 import { presentNameToPastName } from "../src/cache_utils.js";
 import { runDecoderSession } from "../src/models/modeling_utils.js";
 import { sessionRun } from "../src/models/session.js";
@@ -159,21 +159,21 @@ describe("StaticCache", () => {
       expect(() => cache._checkCapacity(9)).toThrow(/capacity exceeded/);
       expect(cache.get_seq_length()).toBe(0);
 
-      cache._commit(5);
+      cache._commit(5, {});
       expect(cache.get_seq_length()).toBe(5);
       expect(() => cache._checkCapacity(3)).not.toThrow();
       expect(() => cache._checkCapacity(4)).toThrow(/capacity exceeded/);
       // A failed check must leave the logical length untouched.
       expect(cache.get_seq_length()).toBe(5);
 
-      cache._commit(3);
+      cache._commit(3, {});
       expect(cache.get_seq_length()).toBe(8);
       expect(() => cache._checkCapacity(1)).toThrow(/capacity exceeded/);
     });
 
     it("update() is a no-op", () => {
       const cache = new StaticCache({ max_cache_len: 8 });
-      cache._commit(2);
+      cache._commit(2, {});
       expect(() => cache.update({})).not.toThrow();
       expect(cache.get_seq_length()).toBe(2);
       expect(Object.keys(cache)).toHaveLength(0);
@@ -250,7 +250,7 @@ describe("StaticCache", () => {
       await cache.dispose();
     });
 
-    it("allocates non-attention states (hybrid caches) from fully-resolved dims", async () => {
+    it("starts non-attention states (hybrid caches) from zeros, without binding them in place", async () => {
       const cache = new StaticCache({ max_cache_len: 128 });
       const session = makeGqaSession({ numLayers: 1 });
       // Model a conv state entry: fixed dims apart from the batch axis.
@@ -258,8 +258,17 @@ describe("StaticCache", () => {
       session.outputMetadata.push({ name: "present_conv.0", isTensor: true, type: "float32", shape: ["batch_size", 512, 3] });
       await cache._allocate(session, cacheInputNames(session), { batch_size: 1 });
 
-      expect(cache["past_conv.0"].dims).toEqual([1, 512, 3]);
-      expect(cache._getFetches()["present_conv.0"]).toBe(cache["past_conv.0"]);
+      // The state is a zero-filled CPU tensor with fully-resolved dims, and needs no GPU buffer.
+      const state = cache["past_conv.0"];
+      expect(state.dims).toEqual([1, 512, 3]);
+      expect(state.location).toBe("cpu");
+      expect(state.data.every((x) => x === 0)).toBe(true);
+      expect(device.buffers).toHaveLength(2);
+
+      // Its output is allocated by ORT, while the attention outputs are still written in place.
+      const fetches = cache._getFetches();
+      expect(fetches["present_conv.0"]).toBeNull();
+      expect(fetches["present.0.key"]).toBe(cache["past_key_values.0.key"]);
 
       await cache.dispose();
     });
@@ -451,8 +460,6 @@ describe("StaticCache", () => {
         { name: "present.0.key", change: { type: "float16" }, error: /present\.0\.key.*data type 'float16'.*past_key_values\.0\.key.*'float32'/s },
         { name: "present.0.key", change: { shape: ["batch_size", NUM_KV_HEADS, "total_sequence_length"] }, error: /present\.0\.key.*shape.*does not match.*past_key_values\.0\.key/s },
         { name: "present.1.value", change: { shape: ["batch_size", NUM_KV_HEADS, "total_sequence_length", 128] }, error: /present\.1\.value.*shape.*does not match.*past_key_values\.1\.value/s },
-        // Non-attention states (hybrid caches) are checked too.
-        { name: "present_conv.0", change: { shape: ["batch_size", 256, 3] }, error: /present_conv\.0.*shape.*does not match.*past_conv\.0/s },
       ];
       for (const { name, change, error } of cases) {
         const session = makeGqaSession();
@@ -468,6 +475,19 @@ describe("StaticCache", () => {
         expect(cache.allocated).toBe(false);
       }
       expect(device.buffers).toHaveLength(0);
+    });
+
+    it("leaves non-attention states out of the buffer-sharing checks, as they are not written in place", async () => {
+      // Such an export would fail in ONNX Runtime instead, as with the dynamic cache.
+      const session = makeGqaSession();
+      session.inputMetadata.push({ name: "past_conv.0", isTensor: true, type: "float32", shape: ["batch_size", 512, 3] });
+      session.outputMetadata.push({ name: "present_conv.0", isTensor: true, type: "float16", shape: ["batch_size", 256, 3] });
+
+      const cache = new StaticCache({ max_cache_len: 128 });
+      await cache._allocate(session, cacheInputNames(session), { batch_size: 1 });
+      expect(cache.allocated).toBe(true);
+      expect(cache._getFetches()["present_conv.0"]).toBeNull();
+      await cache.dispose();
     });
 
     it("rejects sessions that are not on the webgpu device", async () => {
@@ -487,11 +507,23 @@ describe("StaticCache", () => {
       await expect(cache._allocate(session, new Set(), {})).rejects.toThrow(/no cache inputs/);
     });
 
+    it("rejects sessions without attention key/value cache inputs", async () => {
+      // Only attention entries are held in fixed-size buffers, so a StaticCache would bring no benefit.
+      const session = makeGqaSession({ numLayers: 0 });
+      session.inputMetadata.push({ name: "past_ssm.0", isTensor: true, type: "float32", shape: ["batch_size", 8, 16] });
+      session.outputMetadata.push({ name: "present_ssm.0", isTensor: true, type: "float32", shape: ["batch_size", 8, 16] });
+
+      const cache = new StaticCache({ max_cache_len: 128 });
+      await expect(cache._allocate(session, cacheInputNames(session), { batch_size: 1 })).rejects.toThrow(/no attention key\/value cache inputs/);
+      expect(cache.allocated).toBe(false);
+      expect(device.buffers).toHaveLength(0);
+    });
+
     it("dispose() destroys all buffers and fully resets the cache", async () => {
       const cache = new StaticCache({ max_cache_len: 128 });
       const session = makeGqaSession();
       await cache._allocate(session, cacheInputNames(session), { batch_size: 1 });
-      cache._commit(100);
+      cache._commit(100, {});
 
       await cache.dispose();
 
@@ -670,7 +702,7 @@ describe("StaticCache", () => {
      */
     async function expectRequiredCapacity(continuation, { num_cached, max_new_tokens, required }) {
       const tooSmall = new StaticCache({ max_cache_len: required - 1 });
-      tooSmall._commit(num_cached); // Simulate the previous turn.
+      tooSmall._commit(num_cached, {}); // Simulate the previous turn.
       await expect(model.generate({ ...continuation, past_key_values: tooSmall, max_new_tokens, do_sample: false })).rejects.toThrow(/exceeds the StaticCache capacity/);
       // Rejected before any inference ran, so the cache is untouched.
       expect(tooSmall.get_seq_length()).toBe(num_cached);
@@ -679,7 +711,7 @@ describe("StaticCache", () => {
 
       // With exactly enough room, the precheck passes and the generation gets as far as allocation.
       const exact = new StaticCache({ max_cache_len: required });
-      exact._commit(num_cached);
+      exact._commit(num_cached, {});
       await expect(model.generate({ ...continuation, past_key_values: exact, max_new_tokens, do_sample: false })).rejects.toThrow(/webgpu/);
       await exact.dispose();
     }
@@ -828,7 +860,7 @@ describe("runDecoderSession StaticCache integrity guard (mocked WebGPU device)",
    * Create a fake decode session. `substituteName` selects a fetched output that ORT
    * "fails" to write in place, returning a freshly allocated tensor for it instead.
    * The tensors allocated by a run are GPU-backed, and `disposed` counts their releases
-   * per output name. `runs` counts the calls that reached inference.
+   * per output name. `runs` counts the calls that reached inference, and `feeds` holds their inputs.
    */
   function makeDecodeSession({ substituteName = null } = {}) {
     /** @type {Record<string, number>} */
@@ -849,11 +881,22 @@ describe("runDecoderSession StaticCache integrity guard (mocked WebGPU device)",
       inputNames: ["input_ids"],
       disposed,
       runs: 0,
+      /** @type {Record<string, any>[]} */
+      feeds: [],
       async run(feeds, fetches) {
         session.runs += 1;
-        const outputs = { logits: makeTransient("logits", [1, 1, 4]) };
+        session.feeds.push(feeds);
+        const outputs = {};
         for (const [name, tensor] of Object.entries(fetches)) {
-          if (tensor === null) continue;
+          if (tensor === null) {
+            // ORT allocates the outputs that are not written in place.
+            const { shape } = session.outputMetadata.find((meta) => meta.name === name);
+            outputs[name] = makeTransient(
+              name,
+              shape.map((d) => (typeof d === "number" ? d : 1)),
+            );
+            continue;
+          }
           outputs[name] = name === substituteName ? makeTransient(name, tensor.dims) : tensor;
         }
         return outputs;
@@ -1014,18 +1057,13 @@ describe("runDecoderSession StaticCache integrity guard (mocked WebGPU device)",
     const symbolic = withState(["batch_size", "state_length", 3]);
     await expect(makeAllocatedCache(symbolic)).rejects.toThrow(/unable to resolve dimension 1 \("state_length"\).*conv_state/s);
 
-    // A failed run may have advanced the state, so the cache cannot be used any further.
-    const run = session.run;
-    session.run = async () => {
-      throw new Error("run failed");
-    };
-    await expect(runDecoderSession(session, inputIds(1), cache)).rejects.toThrow(/run failed/);
-    session.run = run;
-    await expect(runDecoderSession(session, inputIds(1), cache)).rejects.toThrow(/inconsistent state/);
+    // Like any other state, it is not written in place.
+    expect(cache._getFetches()["present.0.conv_state"]).toBeNull();
+    expect(cache._getFetches()["present.0.key"]).toBe(cache["past_key_values.0.key"]);
     await cache.dispose();
   });
 
-  it("stays usable after a failed run if the cache only holds attention entries", async () => {
+  it("stays usable after a failed run that only wrote attention entries", async () => {
     // A failed run only wrote beyond the committed length, where the next run writes again.
     const session = makeDecodeSession();
     const cache = await makeAllocatedCache(session);
@@ -1042,29 +1080,176 @@ describe("runDecoderSession StaticCache integrity guard (mocked WebGPU device)",
     await cache.dispose();
   });
 
-  it("invalidates a cache that holds non-attention states after a failed run", async () => {
-    // Unlike attention entries, these states are overwritten as a whole. The layers that ran
-    // before the failure have already advanced theirs, so a retry would silently compute
-    // from the wrong states.
-    const session = makeDecodeSession();
+  /** Create a fake decode session with a conv state, which is fed to the model like the attention entries. */
+  function makeHybridDecodeSession(options) {
+    const session = makeDecodeSession(options);
     session.inputMetadata.push({ name: "past_conv.0", isTensor: true, type: "float32", shape: ["batch_size", 8, 3] });
     session.outputMetadata.push({ name: "present_conv.0", isTensor: true, type: "float32", shape: ["batch_size", 8, 3] });
+    session.inputNames.push("past_conv.0");
+    return session;
+  }
+
+  /** Run a step, feeding the cache's current entries like `addPastKeyValues` does. */
+  const runStep = (session, numTokens, cache) => runDecoderSession(session, { ...inputIds(numTokens), "past_conv.0": cache["past_conv.0"] }, cache);
+
+  it("replaces non-attention states with the new outputs after each run, and releases the previous ones", async () => {
+    const session = makeHybridDecodeSession();
     const cache = await makeAllocatedCache(session);
-    await runDecoderSession(session, inputIds(3), cache);
+    const initial = cache["past_conv.0"];
+
+    // The first run is fed the initial (zero) state, which the cache keeps no GPU buffer for.
+    const first = await runStep(session, 3, cache);
+    expect(session.feeds[0]["past_conv.0"]).toBe(initial.ort_tensor);
+    expect(cache["past_conv.0"]).toBe(first["present_conv.0"]);
+    expect(session.disposed).toEqual({});
+
+    // The next run is fed the new state, which is then released once it has been replaced.
+    const second = await runStep(session, 1, cache);
+    expect(session.feeds[1]["past_conv.0"]).toBe(first["present_conv.0"].ort_tensor);
+    expect(cache["past_conv.0"]).toBe(second["present_conv.0"]);
+    expect(session.disposed).toEqual({ "present_conv.0": 1 });
+    expect(cache.get_seq_length()).toBe(4);
+
+    // The current state is released with the cache.
+    await cache.dispose();
+    expect(session.disposed).toEqual({ "present_conv.0": 2 });
+    expect(device.buffers.every((buffer) => buffer.destroyed)).toBe(true);
+  });
+
+  it("keeps the previous non-attention states after a failed run, so the cache stays usable", async () => {
+    // These states are only replaced once a run has succeeded, and attention entries are only
+    // written beyond the committed length, where the next run writes again.
+    const session = makeHybridDecodeSession();
+    const cache = await makeAllocatedCache(session);
+    const first = await runStep(session, 3, cache);
 
     const run = session.run;
     session.run = async () => {
       throw new Error("run failed");
     };
-    await expect(runDecoderSession(session, inputIds(1), cache)).rejects.toThrow(/run failed/);
+    await expect(runStep(session, 1, cache)).rejects.toThrow(/run failed/);
     expect(cache.get_seq_length()).toBe(3);
+    expect(cache["past_conv.0"]).toBe(first["present_conv.0"]);
 
     session.run = run;
-    await expect(runDecoderSession(session, inputIds(1), cache)).rejects.toThrow(/inconsistent state/);
-    expect(() => cache._acquire()).toThrow(/inconsistent state/);
-    expect(session.runs).toBe(1);
+    await runStep(session, 1, cache);
+    expect(session.feeds.at(-1)["past_conv.0"]).toBe(first["present_conv.0"].ort_tensor);
+    expect(cache.get_seq_length()).toBe(4);
     await cache.dispose();
-    expect(device.buffers.every((buffer) => buffer.destroyed)).toBe(true);
+  });
+
+  it("releases new non-attention states without replacing the previous ones if an output was not written in place", async () => {
+    const session = makeHybridDecodeSession({ substituteName: "present.1.value" });
+    const cache = await makeAllocatedCache(session);
+    const initial = cache["past_conv.0"];
+    await expect(runStep(session, 3, cache)).rejects.toThrow(/present\.1\.value.*not written into the pre-allocated cache tensor/);
+    expect(cache["past_conv.0"]).toBe(initial);
+    expect(session.disposed).toEqual({ logits: 1, "present.1.value": 1, "present_conv.0": 1 });
+    await cache.dispose();
+  });
+
+  it("keeps the previous GPU-backed state alive if a later output was not written in place", async () => {
+    const session = makeHybridDecodeSession();
+    const cache = await makeAllocatedCache(session);
+    const first = await runStep(session, 3, cache);
+
+    // Only the next run fails to write an output in place.
+    const run = session.run;
+    session.run = async (feeds, fetches) => {
+      const outputs = await run(feeds, fetches);
+      outputs["present.1.value"] = new ONNX_NODE.Tensor("float32", new Float32Array(8), [1, 2, 2, 2]);
+      return outputs;
+    };
+    await expect(runStep(session, 1, cache)).rejects.toThrow(/present\.1\.value.*not written into the pre-allocated cache tensor/);
+
+    // Only the new outputs were released, not the state that the cache still holds.
+    expect(cache["past_conv.0"]).toBe(first["present_conv.0"]);
+    expect(session.disposed).toEqual({ logits: 1, "present_conv.0": 1 });
+    await cache.dispose();
+    expect(session.disposed).toEqual({ logits: 1, "present_conv.0": 2 });
+  });
+
+  it("holds the new states even if releasing the previous ones fails", async () => {
+    const session = makeHybridDecodeSession();
+    const cache = await makeAllocatedCache(session);
+    const first = await runStep(session, 3, cache);
+    first["present_conv.0"].dispose = () => {
+      throw new Error("dispose failed");
+    };
+
+    await expect(runStep(session, 1, cache)).rejects.toThrow(/dispose failed/);
+    // The run succeeded, so the step is committed and the new state is not released.
+    const state = cache["past_conv.0"];
+    expect(state).not.toBe(first["present_conv.0"]);
+    expect(cache.get_seq_length()).toBe(4);
+    expect(session.disposed).toEqual({});
+
+    await runStep(session, 1, cache);
+    expect(session.feeds.at(-1)["past_conv.0"]).toBe(state.ort_tensor);
+    expect(session.disposed).toEqual({ "present_conv.0": 1 });
+    await cache.dispose();
+  });
+
+  it("keeps the states that the cache holds alive at the end of generate(), and feeds them to the next one", async () => {
+    // A tiny LFM2 model with a conv layer and an attention layer, on a fake WebGPU session.
+    const config = new PretrainedConfig({
+      model_type: "lfm2",
+      layer_types: ["conv", "full_attention"],
+      num_hidden_layers: 2,
+      hidden_size: 8,
+      num_attention_heads: 2,
+      num_key_value_heads: 2,
+      head_dim: 4,
+      vocab_size: 4,
+    });
+    const kvShape = (length) => ["batch_size", 2, length, 4];
+    const inputs = { "past_conv.0": ["batch_size", 8, 3], "past_key_values.1.key": kvShape("past_sequence_length"), "past_key_values.1.value": kvShape("past_sequence_length") };
+    const outputs = { logits: ["batch_size", "sequence_length", 4], "present_conv.0": ["batch_size", 8, 3], "present.1.key": kvShape("total_sequence_length"), "present.1.value": kvShape("total_sequence_length") };
+    const metadata = (shapes) => Object.entries(shapes).map(([name, shape]) => ({ name, isTensor: true, type: "float32", shape }));
+    /** @type {Map<any, boolean>} Whether each state output was released. */
+    const released = new Map();
+    /** @type {Record<string, any>[]} */
+    const feedsPerRun = [];
+    const session = {
+      config: { device: "webgpu" },
+      inputNames: ["input_ids", "attention_mask", ...Object.keys(inputs)],
+      inputMetadata: metadata(inputs),
+      outputMetadata: metadata(outputs),
+      async run(feeds, fetches) {
+        // Fed a released state, ONNX Runtime would fail or read freed memory.
+        expect(released.get(feeds["past_conv.0"]) ?? false).toBe(false);
+        feedsPerRun.push(feeds);
+        const length = feeds.input_ids.dims[1];
+        const outputs = { logits: new ONNX_NODE.Tensor("float32", new Float32Array(length * 4), [1, length, 4]) };
+        for (const [name, tensor] of Object.entries(fetches)) {
+          if (tensor !== null) {
+            outputs[name] = tensor;
+          } else if (name === "present_conv.0") {
+            const state = /** @type {any} */ (ONNX_NODE.Tensor).fromGpuBuffer({ destroy() {} }, { dataType: "float32", dims: [1, 8, 3], dispose: () => released.set(state, true) });
+            released.set(state, false);
+            outputs[name] = state;
+          }
+        }
+        return outputs;
+      },
+    };
+    const model = new Lfm2ForCausalLM(config, { model: session }, { generation_config: new GenerationConfig({ eos_token_id: 3 }) });
+
+    const cache = new StaticCache({ max_cache_len: 16 });
+    const prompt = new Tensor("int64", new BigInt64Array([1n, 2n]), [1, 2]);
+    const sequences = await model.generate({ input_ids: prompt, past_key_values: cache, max_new_tokens: 3, do_sample: false });
+    expect(feedsPerRun).toHaveLength(3);
+    const held = cache["past_conv.0"].ort_tensor;
+    expect(released.get(held)).toBe(false);
+    // Every earlier state was released once it had been replaced.
+    expect([...released.values()].filter(Boolean)).toHaveLength(2);
+
+    // The next generation continues on the same cache, starting from the state it holds.
+    await model.generate({ input_ids: sequences, past_key_values: cache, max_new_tokens: 2, do_sample: false });
+    expect(feedsPerRun[3]["past_conv.0"]).toBe(held);
+
+    await cache.dispose();
+    expect([...released.values()].every(Boolean)).toBe(true);
   });
 });
 

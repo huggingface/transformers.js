@@ -87,7 +87,7 @@ console.log(output);
 
 By default, text-generation models grow their key/value cache on every decoding step, which on WebGPU means destroying and re-creating GPU buffers as the context gets longer. The cost of this per-step reallocation grows with the context length and with the size of the model's KV cache, and for long generations it can become a significant part of the decoding time.
 
-You can opt in to a `StaticCache`, which allocates each cache entry once at a fixed capacity and writes the model's cache outputs in place onto the same GPU buffers, eliminating per-step cache reallocations entirely:
+You can opt in to a `StaticCache`, which allocates each key/value cache entry once at a fixed capacity and writes the model's key/value outputs in place onto the same GPU buffers, eliminating per-step reallocations of the key/value cache:
 
 ```js
 import { pipeline, StaticCache } from "@huggingface/transformers";
@@ -130,15 +130,15 @@ Exports that append new key/value tensors to the past cache with `Concat` produc
 - The sequence axis of the `present.*` outputs has a name of its own, such as `total_sequence_length`, instead of being derived from the past length, as in `past_sequence_length + 1`.
 - Each `present.*` output is produced directly by a `GroupQueryAttention` node that takes the matching `past_key_values.*` input, and not by a `Concat` node.
 
-Only the first property is visible in the model's metadata. Metadata checks reject some incompatible exports before allocation, but passing them does not guarantee that the export supports buffer sharing on your WebGPU backend. To confirm, run a short generation with a `StaticCache`: an incompatible export that passes these checks is expected to fail on its first forward pass.
+Only the first property is visible in the model's metadata. Metadata checks reject some incompatible exports before allocation, but passing them does not guarantee that the export supports buffer sharing on your WebGPU backend. A short generation with a `StaticCache` only checks for errors: an incompatible export that passes these checks is expected to fail on its first forward pass. It does not show that the output is correct. To check that, generate several steps with greedy decoding (`do_sample: false`) once with a `StaticCache` and once with the default dynamic cache, and compare the outputs. If you continue conversations on the same cache, also compare a second turn against continuing on a dynamic cache in the same way. A generation with a new dynamic cache on the whole conversation can differ after some tokens, even with the dynamic cache, as it processes the earlier generated tokens in one pass.
 
-Some models keep other cache states besides the attention key/values, such as `past_conv` or `past_recurrent`. `StaticCache` updates these in place as well, which relies on the behavior of the export and of the ONNX Runtime version rather than on a documented guarantee. This was verified to produce the same output as the dynamic cache for a Qwen3.5 export and an LFM2 export with onnxruntime-web 1.31.1. It has not been verified for other models with such states, including Mamba and Deepseek V4 exports.
+Some models keep other cache states besides the attention key/values, such as `past_conv` or `past_recurrent`. `StaticCache` does not write these in place. As with the dynamic cache, ONNX Runtime allocates them on every forward pass, and the cache replaces the previous ones. Only the attention key/values use the fixed-size buffers.
 
 If any of these do not apply, simply omit `past_key_values` to use the default dynamic cache. There is one exception: if a forward pass has already failed inside ONNX Runtime (for example, with an export that passes the metadata checks but cannot share buffers), the model can be left unusable as of onnxruntime-web 1.31.1, whichever cache is used. Dispose the cache and the model or pipeline, and create them again before continuing.
 
 A `StaticCache` serves one operation at a time. Do not run generations or direct forward passes that share a cache concurrently, and wait for them to finish before calling `dispose()`.
 
-A `StaticCache` can only continue the sequence it holds. To continue a conversation, pass the whole conversation again, as with the dynamic cache. For unrelated input, dispose the cache and create a new one.
+A `StaticCache` can only continue the sequence it holds. To continue a conversation, pass the whole conversation again, as with the dynamic cache. The tokenized conversation must start with exactly the tokens that the cache holds. This is not checked, so a different prefix can produce wrong output without any error. Some chat templates rewrite earlier turns when rendering the next one (for example, Qwen3 drops the reasoning of earlier turns), so start again with a new cache in that case. For unrelated input, dispose the cache and create a new one.
 
 ## Reporting bugs and providing feedback
 

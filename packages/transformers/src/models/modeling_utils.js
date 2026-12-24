@@ -1418,7 +1418,7 @@ export async function decoder_forward(self, model_inputs, is_encoder_decoder = f
 }
 
 /**
- * Run a decoder session, binding cache outputs in place when a `StaticCache` is
+ * Run a decoder session, binding attention outputs in place when a `StaticCache` is
  * used. Decoder runs that may carry a `StaticCache` must go through this function.
  *
  * @param {Object} session The decoder InferenceSession.
@@ -1448,16 +1448,9 @@ export async function runDecoderSession(session, inputs, past_key_values) {
         const fetches = past_key_values._getFetches();
         past_key_values._startRun();
         try {
-            let outputs;
-            try {
-                outputs = await sessionRun(session, inputs, fetches);
-            } catch (e) {
-                past_key_values._onRunFailed();
-                throw e;
-            }
+            const outputs = await sessionRun(session, inputs, fetches);
             try {
                 past_key_values._assertWrittenInPlace(outputs);
-                past_key_values._commit(num_new_tokens);
             } catch (e) {
                 const cachedTensors = new Set(Object.values(fetches));
                 for (const tensor of Object.values(outputs)) {
@@ -1467,6 +1460,8 @@ export async function runDecoderSession(session, inputs, past_key_values) {
                 }
                 throw e;
             }
+            // Outside the cleanup above, as the cache then holds some of the outputs.
+            past_key_values._commit(num_new_tokens, outputs);
             return outputs;
         } finally {
             past_key_values._endRun();

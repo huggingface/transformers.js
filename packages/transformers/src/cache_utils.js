@@ -2,7 +2,7 @@
  * @file Cache classes used by `generate()` to preserve and reuse decoder
  * past key/value tensors across calls. Pass a `DynamicCache` through
  * generation options when you need to persist KV state between turns, or
- * a `StaticCache` to keep that state in fixed-size GPU buffers on WebGPU.
+ * a `StaticCache` to keep the key/values in fixed-size GPU buffers on WebGPU.
  *
  * @module generation/cache
  */
@@ -10,7 +10,10 @@
 /// <reference types="@webgpu/types" />
 
 import { Tensor } from './utils/tensor.js';
+import { DataTypeMap } from './utils/dtypes.js';
 import { createGpuBufferTensor, isONNXProxy } from './backends/onnx.js';
+
+/** @typedef {import('./utils/tensor.js').DataType} DataType */
 
 /**
  * Map a cache output name to the corresponding cache input name.
@@ -129,7 +132,7 @@ function isAttentionEntry(name) {
 }
 
 /**
- * A cache with a fixed, pre-allocated capacity, held entirely in GPU buffers.
+ * A cache with a fixed, pre-allocated capacity. Attention entries are held in GPU buffers that are written in place.
  */
 class _StaticCache {
     /** @type {number} */
@@ -138,13 +141,15 @@ class _StaticCache {
     #seq_length = 0;
     /** @type {Record<string, Tensor|null>|null} Output name -> in-place output tensor (or null = ORT-allocated). */
     #fetches = null;
+    /** @type {Map<string, string>} Output name -> the non-attention state it replaces after each run. */
+    #states = new Map();
     /** @type {GPUBuffer[]} GPU buffers owned by this cache. */
     #buffers = [];
     /** @type {Object|null} The session the cache is allocated for. */
     #session = null;
     /** @type {boolean} */
     #disposed = false;
-    /** @type {boolean} Whether a failed forward pass may have left the entries inconsistent. */
+    /** @type {boolean} Whether a forward pass that did not write its outputs in place left the entries inconsistent. */
     #corrupted = false;
     /** @type {boolean} */
     #in_use = false;
@@ -178,7 +183,7 @@ class _StaticCache {
         }
         if (this.#corrupted) {
             throw new Error(
-                'StaticCache is in an inconsistent state after a failed forward pass. ' +
+                'StaticCache is in an inconsistent state after a forward pass that did not write its outputs in place. ' +
                     'Dispose it and create a new StaticCache instead.',
             );
         }
@@ -193,7 +198,7 @@ class _StaticCache {
     }
 
     /**
-     * No-op: cache outputs are written in place, so there is nothing to store.
+     * No-op: attention outputs are written in place, and other states are replaced after each successful run.
      * @param {Record<string, Tensor>} newEntries Ignored.
      */
     update(newEntries) {}
@@ -285,18 +290,25 @@ class _StaticCache {
                         'Use DynamicCache (the default) for models without a KV cache.',
                 );
             }
+            // Only attention entries are held in fixed-size buffers, so a StaticCache would bring no benefit.
+            if (![...specs.keys()].some(isAttentionEntry)) {
+                throw new Error(
+                    'StaticCache: the model session has no attention key/value cache inputs. ' +
+                        'Use DynamicCache (the default) instead.',
+                );
+            }
 
-            /** @type {Record<string, string|null>} The cache input each output is written into, if any. */
+            /** @type {Record<string, string>} The cache input each cache output updates. */
             const pastNames = Object.create(null);
             for (const meta of session.outputMetadata) {
-                const name = meta.name;
-                const past = presentNameToPastName(name);
-                if (name === past || !specs.has(past)) {
-                    pastNames[name] = null;
-                    continue;
+                const past = presentNameToPastName(meta.name);
+                if (meta.name === past || !specs.has(past)) continue;
+                // Only attention entries are written in place. Other states (e.g., conv or recurrent states) are
+                // replaced by the new outputs after each run, as writing them in place is not verified for every export.
+                if (isAttentionEntry(past)) {
+                    this.#checkShareBufferSemantics(meta, past, specs.get(past));
                 }
-                this.#checkShareBufferSemantics(meta, past, specs.get(past));
-                pastNames[name] = past;
+                pastNames[meta.name] = past;
             }
             // An entry that no output is written into would be fed to the model but never updated.
             const written = new Set(Object.values(pastNames));
@@ -310,6 +322,12 @@ class _StaticCache {
             }
 
             for (const [name, { type, dims }] of specs) {
+                if (!isAttentionEntry(name)) {
+                    // The initial (zero) state, replaced by the model's output after the first run.
+                    const size = dims.reduce((a, b) => a * b, 1);
+                    entries[name] = new Tensor(/** @type {DataType} */ (type), new DataTypeMap[type](size), dims);
+                    continue;
+                }
                 const { tensor, gpuBuffer } = await createGpuBufferTensor(type, dims);
                 // Track the buffer before wrapping so it is destroyed on a later failure.
                 buffers.push(gpuBuffer);
@@ -318,14 +336,19 @@ class _StaticCache {
             }
 
             const fetches = Object.create(null);
-            for (const [name, past] of Object.entries(pastNames)) {
-                fetches[name] = past === null ? null : entries[past];
+            const states = new Map();
+            for (const { name } of session.outputMetadata) {
+                const past = pastNames[name];
+                const inPlace = past !== undefined && isAttentionEntry(past);
+                fetches[name] = inPlace ? entries[past] : null;
+                if (past !== undefined && !inPlace) states.set(name, past);
             }
 
             // Only reached once every allocation has succeeded.
             Object.assign(this, entries);
             this.#buffers = buffers;
             this.#fetches = fetches;
+            this.#states = states;
             this.#session = session;
         } catch (e) {
             // Release the tensors, and destroy the buffers even if that fails.
@@ -343,7 +366,7 @@ class _StaticCache {
     }
 
     /**
-     * Check whether a cache output can safely share the buffer of its cache input.
+     * Check whether an attention output can safely share the buffer of its cache input.
      * Rejects what the metadata shows to be incompatible with writing in place: a different
      * data type or rank, a fixed dimension that differs, and concatenation-style shapes whose
      * sequence axis grows with the past length. Other symbolic dimensions are not checked.
@@ -364,8 +387,7 @@ class _StaticCache {
         }
 
         const hasSameRank = shape.length === dims.length;
-        if (hasSameRank && isAttentionEntry(pastName)) {
-            // Only attention entries have a sequence axis.
+        if (hasSameRank) {
             const axis = dims.length - 2;
             const presentDim = shape[axis];
             if (typeof presentDim === 'string' && presentDim.includes('+')) {
@@ -439,16 +461,6 @@ class _StaticCache {
     }
 
     /**
-     * Record that a run failed, possibly after writing some of its outputs.
-     * @internal
-     */
-    _onRunFailed() {
-        if (Object.keys(this).some((name) => !isAttentionEntry(name))) {
-            this.#corrupted = true;
-        }
-    }
-
-    /**
      * @internal
      */
     _getFetches() {
@@ -472,7 +484,7 @@ class _StaticCache {
     }
 
     /**
-     * Assert that the run wrote every cache output in place. Otherwise the new data is not in the
+     * Assert that the run wrote every attention output in place. Otherwise the new data is not in the
      * cache's buffers, while other outputs may have been written, so the cache cannot be used any further.
      * @param {Record<string, Tensor>} outputs The outputs returned by the run.
      * @internal
@@ -506,12 +518,23 @@ class _StaticCache {
     }
 
     /**
-     * Advance the cached sequence length. Call only after the run has succeeded.
+     * Advance the cached sequence length, and replace the non-attention states with their new values.
+     * Call only after the run has succeeded.
      * @param {number} numTokens Number of tokens that were written.
+     * @param {Record<string, Tensor>} outputs The outputs returned by the run.
      * @internal
      */
-    _commit(numTokens) {
+    _commit(numTokens, outputs) {
+        const previous = [];
+        for (const [name, past] of this.#states) {
+            previous.push(this[past]);
+            this[past] = outputs[name];
+        }
         this.#seq_length += numTokens;
+        // Only released once the cache holds the new states, so that a failure here leaves the cache consistent.
+        for (const tensor of previous) {
+            if (tensor.location === 'gpu-buffer') tensor.dispose();
+        }
     }
 
     /**
@@ -543,6 +566,7 @@ class _StaticCache {
                 }
                 this.#buffers = [];
                 this.#fetches = null;
+                this.#states = new Map();
                 this.#session = null;
                 this.#seq_length = 0;
             }
@@ -556,8 +580,9 @@ class _StaticCache {
  * Fixed-capacity cache of decoder past key/value tensors used by `generate()` on WebGPU,
  * for decoder-only models with a batch size of 1.
  *
- * Each entry is allocated once at `max_cache_len` and the model's cache outputs
- * are written in place onto the same buffers via run-fetches.
+ * Each attention entry is allocated once at `max_cache_len` and the model's key/value
+ * outputs are written in place onto the same buffers via run-fetches. Other states, such
+ * as conv or recurrent states, are replaced by the model's new outputs after each run.
  *
  * A cache serves one operation at a time, so callers must serialize the operations
  * that share it. `generate()` rejects a concurrent generation, a direct forward pass
