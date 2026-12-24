@@ -132,7 +132,7 @@ export class GradiumPhononTTSForConditionalGeneration extends GradiumPhononTTSPr
             input_ids: new Tensor('int64', [], [1, 0]),
             audio_prompt_latents: full([1, 0, config.audio_prompt_dim], 0),
         };
-        const cache = addPastKeyValues(this, {}, null);
+        const cache = await addPastKeyValues(this, {}, null);
         let audio_latents,
             past_length = 0,
             num_frames = 0,
