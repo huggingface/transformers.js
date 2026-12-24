@@ -14,12 +14,42 @@ import { Tensor } from '../utils/tensor.js';
 import { logger } from '../utils/logger.js';
 
 /**
+ * @typedef {import('onnxruntime-common').InferenceSession.SessionOptions['preferredOutputLocation']} OutputLocations
+ */
+
+/**
+ * Keep outputs on the GPU, unless the user has already set their location.
+ * @param {string[]} gpu_outputs Names of the outputs to keep on the GPU.
+ * @param {OutputLocations} [existing] The `preferredOutputLocation` set by the user, if any.
+ * @returns {{preferredOutputLocation: OutputLocations, pinned_gpu_outputs: string[]}}
+ *   The output locations to use, and the outputs kept on the GPU by the library.
+ * @private
+ */
+export function pinGpuOutputs(gpu_outputs, existing) {
+    // A string sets the location of every output, so nothing is pinned then.
+    if (typeof existing === 'string') {
+        return { preferredOutputLocation: existing, pinned_gpu_outputs: [] };
+    }
+    // Outputs placed by the user are left as they are.
+    const pinned_gpu_outputs = gpu_outputs.filter((name) => !Object.hasOwn(existing ?? {}, name));
+    return {
+        preferredOutputLocation: {
+            ...Object.fromEntries(pinned_gpu_outputs.map((name) => [name, 'gpu-buffer'])),
+            ...existing,
+        },
+        pinned_gpu_outputs,
+    };
+}
+
+/**
  * Constructs an InferenceSession using a model file located at the specified path.
  * @param {string} pretrained_model_name_or_path The path to the directory containing the model file.
  * @param {string} fileName The name of the model file.
  * @param {import('../utils/hub.js').PretrainedModelOptions} options Additional options for loading the model.
  * @param {boolean} [cache_config=false] Whether to compute cache shapes for GPU-pinned outputs.
  * @param {string} [session_name] The name of the session (used to determine cache shapes).
+ * @param {string[]} [gpu_outputs] Names of outputs to keep on the GPU (WebGPU in the browser), unless the user has
+ *   set their location. `_encode_input` downloads them unless `keepOnGpu` is set.
  * @returns {Promise<{buffer_or_path: Uint8Array|string, session_options: Object, session_config: Object}>} A Promise that resolves to the data needed to create an InferenceSession object.
  * @private
  */
@@ -29,6 +59,7 @@ async function getSession(
     options,
     cache_config = false,
     session_name = undefined,
+    gpu_outputs = undefined,
 ) {
     let custom_config = options.config?.['transformers.js_config'] ?? {};
 
@@ -123,10 +154,26 @@ async function getSession(
         }
     }
 
+    // Outputs that the library (not the user) keeps on the GPU. Unless `keepOnGpu` is set, `_encode_input` downloads
+    // them.
+    let pinned_gpu_outputs = [];
+
+    // NOTE: Skipped in Node.js since, unlike the KV cache above, these outputs may be downloaded (e.g., to merge them
+    // with image features), which crashes onnxruntime-node's WebGPU EP (tested with 1.30.0 and 1.31.1).
+    if (gpu_outputs?.length && selectedDevice === 'webgpu' && !isONNXProxy() && !apis.IS_NODE_ENV) {
+        // Avoid a GPU->CPU readback at every generation step for outputs that are usually fed straight into another
+        // session, e.g., text embeddings passed to the decoder.
+        ({ preferredOutputLocation: session_options.preferredOutputLocation, pinned_gpu_outputs } = pinGpuOutputs(
+            gpu_outputs,
+            session_options.preferredOutputLocation,
+        ));
+    }
+
     const buffer_or_path = await bufferOrPathPromise;
     const session_config = {
         dtype: selectedDtype,
         device: selectedDevice,
+        pinned_gpu_outputs,
     };
     return { buffer_or_path, session_options, session_config };
 }
@@ -139,10 +186,18 @@ async function getSession(
  * @param {import('../utils/hub.js').PretrainedModelOptions} options Additional options for loading the model.
  * @param {Record<string, true>} [cache_sessions] A map from session name to `true`, indicating which
  *   sessions should have GPU-pinned KV cache outputs.
+ * @param {Record<string, string[]>} [gpu_output_sessions] A map from session name to the names of outputs
+ *   that should stay on the GPU.
  * @returns {Promise<Record<string, any>>} A Promise that resolves to a dictionary of InferenceSession objects.
  * @private
  */
-export async function constructSessions(pretrained_model_name_or_path, names, options, cache_sessions = undefined) {
+export async function constructSessions(
+    pretrained_model_name_or_path,
+    names,
+    options,
+    cache_sessions = undefined,
+    gpu_output_sessions = undefined,
+) {
     return Object.fromEntries(
         await Promise.all(
             Object.keys(names).map(async (name) => {
@@ -153,6 +208,7 @@ export async function constructSessions(pretrained_model_name_or_path, names, op
                     options,
                     cache_config,
                     name,
+                    gpu_output_sessions?.[name],
                 );
                 const session = await createInferenceSession(buffer_or_path, session_options, session_config);
                 return [name, session];
