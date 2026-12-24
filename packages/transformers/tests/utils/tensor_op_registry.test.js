@@ -6,38 +6,39 @@ import { jest } from "@jest/globals";
 // when the main model is pinned to WASM). The registry is internal: its
 // session_options are read when each operator session is created.
 
-jest.unstable_mockModule("../../src/backends/onnx.js", () => ({
-  createInferenceSession: jest.fn(async () => ({ run: async (feed) => feed })),
-  runInferenceSession: jest.fn(async (session, ortFeed) => ortFeed),
-  isONNXProxy: jest.fn(() => false),
-  deviceToExecutionProviders: jest.fn(() => ["wasm"]),
-  // default mirrors the real backend for non-Web selections (native/injected): empty
-  AUX_SESSION_OPTIONS: {},
-  // minimal stub: utils/tensor.js only needs these bindings at import time,
-  // and these tests never construct real tensors
-  Tensor: class {},
-  isONNXTensor: (x) => x instanceof Error,
-}));
+// Each case resets the module registry and mounts its own backend mock BEFORE
+// importing the registry: unstable_mockModule registrations survive
+// jest.resetModules(), so a backend mock mounted by an earlier case (e.g. the
+// Web one with ['wasm']) would leak into later imports and flip the
+// native-default assertion.
+beforeEach(() => {
+  jest.resetModules();
+});
+
+const mockOnnxBackend = (auxSessionOptions) => {
+  jest.unstable_mockModule("../../src/backends/onnx.js", () => ({
+    createInferenceSession: jest.fn(async () => ({ run: async (feed) => feed })),
+    runInferenceSession: jest.fn(async (session, ortFeed) => ortFeed),
+    isONNXProxy: jest.fn(() => false),
+    deviceToExecutionProviders: jest.fn(() => ["wasm"]),
+    AUX_SESSION_OPTIONS: Object.freeze(auxSessionOptions),
+    // minimal stub: utils/tensor.js only needs these bindings at import time,
+    // and these tests never construct real tensors
+    Tensor: class {},
+    isONNXTensor: (x) => x instanceof Error,
+  }));
+};
 
 describe("TensorOpRegistry.session_options", () => {
   it("stays empty in non-web environments (native defaults unchanged)", async () => {
+    mockOnnxBackend({});
     const { TensorOpRegistry } = await import("../../src/ops/registry.js");
     expect(TensorOpRegistry.session_options).toEqual({});
   });
 
   it("pins auxiliary sessions to WASM in the official web runtime", async () => {
-    // session_options is initialized at class-evaluation time from the
-    // backend selection, so a web-backend instance needs a fresh module registry.
-    jest.resetModules();
     // built-in Web selection: the bundled onnxruntime-web backend exports WASM defaults
-    jest.unstable_mockModule("../../src/backends/onnx.js", () => ({
-      createInferenceSession: jest.fn(async () => ({ run: async (feed) => feed })),
-      runInferenceSession: jest.fn(async (session, ortFeed) => ortFeed),
-      isONNXProxy: jest.fn(() => false),
-      AUX_SESSION_OPTIONS: Object.freeze({ executionProviders: ["wasm"] }),
-      Tensor: class {},
-      isONNXTensor: (x) => x instanceof Error,
-    }));
+    mockOnnxBackend({ executionProviders: ["wasm"] });
     // official runtime: the backend module populated `env.backends.onnx` (incl. wasm settings)
     jest.unstable_mockModule("../../src/env.js", () => ({
       apis: Object.freeze({ IS_WEB_ENV: true, IS_BROWSER_ENV: true }),
@@ -58,17 +59,7 @@ describe("TensorOpRegistry.session_options", () => {
     // so presence of `env.backends.onnx.wasm` must NOT flip the default. The
     // registry mirrors the backend's built-in selection instead: an injected
     // runtime (or native) yields empty options regardless of `env.wasm`.
-    jest.resetModules();
-    // injected runtime: the real onnx.js selects `globalThis[Symbol.for('onnxruntime')]`,
-    // so AUX_SESSION_OPTIONS stays empty even though the injected env exposes wasm
-    jest.unstable_mockModule("../../src/backends/onnx.js", () => ({
-      createInferenceSession: jest.fn(async () => ({ run: async (feed) => feed })),
-      runInferenceSession: jest.fn(async (session, ortFeed) => ortFeed),
-      isONNXProxy: jest.fn(() => false),
-      AUX_SESSION_OPTIONS: Object.freeze({}),
-      Tensor: class {},
-      isONNXTensor: (x) => x instanceof Error,
-    }));
+    mockOnnxBackend({});
     jest.unstable_mockModule("../../src/env.js", () => ({
       apis: Object.freeze({ IS_WEB_ENV: true, IS_BROWSER_ENV: true }),
       env: { backends: { onnx: { wasm: { proxy: false } } } },
@@ -85,6 +76,7 @@ describe("TensorOpRegistry.session_options", () => {
   it("reads session_options when each operator session is created", async () => {
     // internal behavior, not a public override surface: a change to
     // session_options only affects operators that are not yet initialised
+    mockOnnxBackend({});
     const { TensorOpRegistry } = await import("../../src/ops/registry.js");
     const original = TensorOpRegistry.session_options;
     try {

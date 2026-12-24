@@ -8,8 +8,14 @@ import { jest } from "@jest/globals";
 
 const ORT_SYMBOL = Symbol.for("onnxruntime");
 
-afterEach(() => {
+// jest.resetModules() clears the module registry but leaves unstable_mockModule
+// registrations in place, so every case resets the registry and unregisters the
+// Web-env and ORT-web mocks it does not use BEFORE importing the selector
+// (otherwise a leaked Web mock re-evaluates the selection with ['wasm']).
+beforeEach(() => {
   jest.resetModules();
+  jest.unstable_unmockModule("onnxruntime-web/webgpu");
+  jest.unstable_unmockModule("../../src/env.js");
   delete globalThis[ORT_SYMBOL];
 });
 
@@ -34,6 +40,7 @@ describe("AUX_SESSION_OPTIONS (real backend selection)", () => {
     // The injected namespace is then the same module instance the backend
     // bundles, so the options must be assigned only inside the bundled Web
     // selection branch, never from a general constructor.
+    // ORT mock mounted before the import, removed again by beforeEach.
     jest.unstable_mockModule("onnxruntime-web/webgpu", () => ({
       InferenceSession: class {},
       env: { wasm: { proxy: false }, logLevel: "warning" },
@@ -45,6 +52,7 @@ describe("AUX_SESSION_OPTIONS (real backend selection)", () => {
 
   it("pins WASM when the bundled onnxruntime-web backend is selected", async () => {
     // web selection: not Node (mocked apis), no injected ONNX object
+    // Web-env mock mounted before the import, removed again by beforeEach.
     jest.unstable_mockModule("../../src/env.js", () => {
       const LogLevel = { DEBUG: 10, INFO: 20, WARNING: 30, ERROR: 40, FATAL: 50 };
       return {
