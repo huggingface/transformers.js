@@ -90,18 +90,20 @@ async function getSession(
         );
     }
 
-    const bufferOrPathPromise = getCoreModelFile(pretrained_model_name_or_path, fileName, options, suffix);
-
-    // Handle onnx external data files
+    // Fetch the model file and any external data files together. `Promise.all` attaches a handler to
+    // both, so a second failure cannot become an unhandled rejection.
     const use_external_data_format = options.use_external_data_format ?? custom_config.use_external_data_format;
-    const externalData = await getModelDataFiles(
-        pretrained_model_name_or_path,
-        fileName,
-        suffix,
-        options,
-        use_external_data_format,
-        session_options,
-    );
+    const [buffer_or_path, externalData] = await Promise.all([
+        getCoreModelFile(pretrained_model_name_or_path, fileName, options, suffix),
+        getModelDataFiles(
+            pretrained_model_name_or_path,
+            fileName,
+            suffix,
+            options,
+            use_external_data_format,
+            session_options,
+        ),
+    ]);
 
     if (externalData.length > 0 && (!apis.IS_NODE_ENV || externalData.some((data) => typeof data !== 'string'))) {
         session_options.externalData = externalData;
@@ -123,7 +125,6 @@ async function getSession(
         }
     }
 
-    const buffer_or_path = await bufferOrPathPromise;
     const session_config = {
         dtype: selectedDtype,
         device: selectedDevice,
