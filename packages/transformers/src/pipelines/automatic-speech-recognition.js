@@ -7,6 +7,7 @@ import { Pipeline, prepareAudios } from './_base.js';
 import { Tensor } from '../utils/tensor.js';
 import { max, round } from '../utils/maths.js';
 import { logger } from '../utils/logger.js';
+import { decodeCtc } from '../utils/ctc.js';
 
 /**
  * @typedef {import('./_base.js').TextAudioPipelineConstructorArgs} TextAudioPipelineConstructorArgs
@@ -196,7 +197,7 @@ export class AutomaticSpeechRecognitionPipeline
             for (const item of logits) {
                 predicted_ids.push(max(item.data)[1]);
             }
-            const predicted_sentences = this.tokenizer.decode(predicted_ids, { skip_special_tokens: true }).trim();
+            const predicted_sentences = decodeCtc(this.tokenizer, predicted_ids, { skip_special_tokens: true }).trim();
             toReturn.push({ text: predicted_sentences });
         }
         return single ? toReturn[0] : toReturn;
