@@ -32,6 +32,7 @@ export * from './mobilebert/tokenization_mobilebert.js';
 export * from './mpnet/tokenization_mpnet.js';
 export * from './nllb/tokenization_nllb.js';
 export * from './nougat/tokenization_nougat.js';
+export * from './parakeet/tokenization_parakeet.js';
 export * from './qwen2/tokenization_qwen2.js';
 export * from './roberta/tokenization_roberta.js';
 export * from './roformer/tokenization_roformer.js';

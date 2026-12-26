@@ -156,6 +156,7 @@ export class AutomaticSpeechRecognitionPipeline
             case 'unispeech-sat':
             case 'hubert':
             case 'parakeet_ctc':
+            case 'granite_speech5_ctc':
                 return this._call_wav2vec2(audio, kwargs);
             case 'moonshine':
                 return this._call_moonshine(audio, kwargs);

@@ -506,6 +506,7 @@ const MODEL_FOR_CTC_MAPPING_NAMES = new Map([
     ['wavlm', 'WavLMForCTC'],
     ['hubert', 'HubertForCTC'],
     ['parakeet_ctc', 'ParakeetForCTC'],
+    ['granite_speech5_ctc', 'GraniteSpeech5ForCTC'],
 ]);
 
 const MODEL_FOR_AUDIO_CLASSIFICATION_MAPPING_NAMES = new Map([
