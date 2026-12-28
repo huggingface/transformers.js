@@ -256,6 +256,7 @@ export const MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES = new Map([
     ['bart', 'BartForConditionalGeneration'],
     ['mbart', 'MBartForConditionalGeneration'],
     ['marian', 'MarianMTModel'],
+    ['versormt', 'VersorMTForConditionalGeneration'],
     ['m2m_100', 'M2M100ForConditionalGeneration'],
     ['blenderbot', 'BlenderbotForConditionalGeneration'],
     ['blenderbot-small', 'BlenderbotSmallForConditionalGeneration'],
