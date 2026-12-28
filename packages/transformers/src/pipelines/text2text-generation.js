@@ -97,6 +97,11 @@ export class Text2TextGenerationPipeline
             inputs = tokenizer(texts, tokenizer_options);
         }
 
+        if (inputs.input_ids.dims[1] === 0) {
+            // All texts are empty (and the tokenizer adds no special tokens), so there is nothing to generate from.
+            return texts.map(() => ({ [this._key]: '' }));
+        }
+
         const outputTokenIds = await this.model.generate({
             ...inputs,
             ...this._default_generation_config,
