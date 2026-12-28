@@ -143,29 +143,28 @@ async function getSession(
  * @private
  */
 export async function constructSessions(pretrained_model_name_or_path, names, options, cache_sessions = undefined) {
-    // Wait for late successes so they can be released. Report the first failure in declaration order.
-    const results = await Promise.allSettled(
-        Object.keys(names).map(async (name) => {
-            const cache_config = cache_sessions?.[name] ?? false;
-            const { buffer_or_path, session_options, session_config } = await getSession(
-                pretrained_model_name_or_path,
-                names[name],
-                options,
-                cache_config,
-                name,
-            );
-            return [name, await createInferenceSession(buffer_or_path, session_options, session_config)];
-        }),
-    );
-    const failure = results.find((result) => result.status === 'rejected');
-    const sessions = Object.fromEntries(
-        results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])),
-    );
-    if (failure) {
-        await Promise.allSettled(Object.values(sessions).map(async (session) => session.release?.()));
-        throw failure.reason;
+    const keys = Object.keys(names);
+    const promises = keys.map(async (name) => {
+        const cache_config = cache_sessions?.[name] ?? false;
+        const { buffer_or_path, session_options, session_config } = await getSession(
+            pretrained_model_name_or_path,
+            names[name],
+            options,
+            cache_config,
+            name,
+        );
+        return await createInferenceSession(buffer_or_path, session_options, session_config);
+    });
+    try {
+        const sessions = await Promise.all(promises);
+        return Object.fromEntries(keys.map((name, i) => [name, sessions[i]]));
+    } catch (error) {
+        // Release the other sessions, including those which are still loading.
+        for (const promise of promises) {
+            promise.then((session) => session.release?.()).catch(() => {});
+        }
+        throw error;
     }
-    return sessions;
 }
 
 /**

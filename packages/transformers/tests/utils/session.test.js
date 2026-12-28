@@ -2,73 +2,37 @@ import { jest } from "@jest/globals";
 import * as onnx from "../../src/backends/onnx.js";
 import * as loader from "../../src/utils/model-loader.js";
 
-const create = jest.fn();
-const graph = jest.fn();
-const sidecars = jest.fn();
-jest.unstable_mockModule("../../src/backends/onnx.js", () => ({
-  ...onnx,
-  createInferenceSession: create,
-}));
-jest.unstable_mockModule("../../src/utils/model-loader.js", () => ({
-  ...loader,
-  getCoreModelFile: graph,
-  getModelDataFiles: sidecars,
-}));
+const createInferenceSession = jest.fn();
+const getCoreModelFile = jest.fn(async () => "model.onnx");
+const getModelDataFiles = jest.fn(async () => []);
+jest.unstable_mockModule("../../src/backends/onnx.js", () => ({ ...onnx, createInferenceSession }));
+jest.unstable_mockModule("../../src/utils/model-loader.js", () => ({ ...loader, getCoreModelFile, getModelDataFiles }));
 const { constructSessions } = await import("../../src/models/session.js");
 
-beforeEach(() => {
-  jest.resetAllMocks();
-  graph.mockImplementation(async (_, name) => name);
-  sidecars.mockResolvedValue([]);
-});
-
 describe("constructSessions", () => {
-  const load = () => constructSessions("test", { first: "a", second: "b" }, { dtype: "fp32" });
+  it("releases all other sessions if one fails to load", async () => {
+    const error = new Error("load failed");
+    const loaded = { release: jest.fn() };
+    const late = { release: jest.fn().mockRejectedValue(new Error("release failed")) };
+    let finish_loading;
+    createInferenceSession
+      .mockResolvedValueOnce(loaded)
+      .mockRejectedValueOnce(error)
+      .mockReturnValueOnce(new Promise((resolve) => (finish_loading = resolve)));
 
-  it.each(["success", "absent", "rejects"])("preserves the load error when release is %s", async (mode) => {
-    const failure = new Error("load failed");
-    const release = jest.fn();
-    if (mode === "rejects") release.mockRejectedValue(new Error("release failed"));
-    create.mockRejectedValueOnce(failure).mockResolvedValueOnce(mode === "absent" ? {} : { release });
-    await expect(load()).rejects.toBe(failure);
-    if (mode !== "absent") expect(release).toHaveBeenCalledTimes(1);
-  });
+    // The error is thrown immediately, without waiting for the last session.
+    await expect(constructSessions("test", { loaded: "a", failed: "b", late: "c" }, { dtype: "fp32" })).rejects.toBe(error);
 
-  it("waits for every successful session to be released even when one release throws", async () => {
-    const failure = new Error("load failed");
-    const releaseEarly = jest.fn(() => { throw new Error("release failed"); });
-    let finishLoad, finishRelease;
-    const late = new Promise((resolve) => { finishLoad = resolve; });
-    const cleanup = new Promise((resolve) => { finishRelease = resolve; });
-    const releaseLate = jest.fn(() => cleanup);
-    create.mockResolvedValueOnce({ release: releaseEarly }).mockRejectedValueOnce(failure).mockReturnValueOnce(late);
-
-    const result = constructSessions("test", { early: "a", failed: "b", late: "c" }, { dtype: "fp32" });
-    const settled = jest.fn();
-    result.then(settled, settled);
+    finish_loading(late);
     await new Promise(setImmediate);
-    expect(settled).not.toHaveBeenCalled();
-    finishLoad({ release: releaseLate });
-    await new Promise(setImmediate);
-    expect(releaseLate).toHaveBeenCalled();
-    expect(settled).not.toHaveBeenCalled();
-
-    finishRelease();
-    await expect(result).rejects.toBe(failure);
-    expect(releaseEarly).toHaveBeenCalledTimes(1);
-    expect(releaseLate).toHaveBeenCalledTimes(1);
+    expect(loaded.release).toHaveBeenCalledTimes(1);
+    expect(late.release).toHaveBeenCalledTimes(1);
   });
 
-  it("reports the first declared failure even if it finishes last", async () => {
-    create.mockImplementationOnce(() => new Promise((_, reject) => setImmediate(reject, new Error("first"))))
-      .mockRejectedValueOnce(new Error("second"));
-    await expect(load()).rejects.toThrow("first");
-  });
-
-  it("observes both graph and sidecar failures", async () => {
-    graph.mockRejectedValueOnce(new Error("graph"));
-    sidecars.mockRejectedValueOnce(new Error("sidecar"));
-    await expect(constructSessions("test", { model: "model" }, { dtype: "fp32" })).rejects.toThrow("graph");
-    expect(create).not.toHaveBeenCalled();
+  it("handles both the model and its external data failing to load", async () => {
+    // NOTE: An unhandled rejection would crash the process.
+    getCoreModelFile.mockRejectedValueOnce(new Error("model"));
+    getModelDataFiles.mockRejectedValueOnce(new Error("external data"));
+    await expect(constructSessions("test", { model: "model" }, { dtype: "fp32" })).rejects.toThrow("model");
   });
 });
