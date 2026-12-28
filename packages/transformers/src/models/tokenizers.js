@@ -39,6 +39,7 @@ export * from './siglip/tokenization_siglip.js';
 export * from './speecht5/tokenization_speecht5.js';
 export * from './squeezebert/tokenization_squeezebert.js';
 export * from './t5/tokenization_t5.js';
+export * from './versormt/tokenization_versormt.js';
 export * from './vits/tokenization_vits.js';
 export * from './wav2vec2/tokenization_wav2vec2.js';
 export * from './whisper/tokenization_whisper.js';

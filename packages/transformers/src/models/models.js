@@ -186,6 +186,7 @@ export * from './ultravox/modeling_ultravox.js';
 export * from './unispeech/modeling_unispeech.js';
 export * from './unispeech_sat/modeling_unispeech_sat.js';
 export * from './vaultgemma/modeling_vaultgemma.js';
+export * from './versormt/modeling_versormt.js';
 export * from './vision_encoder_decoder/modeling_vision_encoder_decoder.js';
 export * from './vit/modeling_vit.js';
 export * from './vit_mae/modeling_vit_mae.js';

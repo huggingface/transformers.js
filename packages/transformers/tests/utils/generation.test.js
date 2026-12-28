@@ -3,6 +3,7 @@ import {
   AutoModelForSeq2SeqLM,
   AutoModelForCausalLM,
   LlamaForCausalLM,
+  T5ForConditionalGeneration,
 
   // Tokenizers
   AutoTokenizer,
@@ -733,5 +734,34 @@ describe("PKV caching", () => {
     afterAll(async () => {
       await model?.dispose();
     }, MAX_MODEL_DISPOSE_TIME);
+  });
+});
+
+describe("Batched generation", () => {
+  it.each([0, null])("should pad finished sequences until all others are finished (pad_token_id=%s)", async (pad_token_id) => {
+    const config = { is_encoder_decoder: true, decoder_start_token_id: 1, eos_token_id: [2, 4], pad_token_id };
+    const model = new T5ForConditionalGeneration(config, {});
+
+    // The next token of each sequence. The first one is finished after a single step.
+    const steps = [
+      [4, 3],
+      [3, 3],
+      [3, 2],
+    ];
+    model.forward = async () => {
+      const logits = steps.shift().flatMap((id) => [0, 1, 2, 3, 4].map((x) => Number(x === id)));
+      return { logits: new Tensor("float32", logits, [2, 1, 5]) };
+    };
+    const output = await model.generate({
+      input_ids: full([2, 1], 1n),
+      encoder_outputs: full([2, 1, 1], 0),
+      max_new_tokens: 5,
+    });
+
+    const pad = BigInt(pad_token_id ?? 2);
+    expect(output.tolist()).toEqual([
+      [1n, 4n, pad, pad],
+      [1n, 3n, 3n, 2n],
+    ]);
   });
 });

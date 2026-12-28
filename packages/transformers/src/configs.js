@@ -248,6 +248,7 @@ function getNormalizedConfig(config) {
         case 'bart':
         case 'mbart':
         case 'marian':
+        case 'versormt':
         case 'whisper':
         case 'lite-whisper':
         case 'm2m_100':
