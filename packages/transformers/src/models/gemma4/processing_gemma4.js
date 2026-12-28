@@ -7,7 +7,6 @@ import { getModelJSON, getModelText } from '../../utils/hub.js';
 
 export class Gemma4Processor extends Processor {
     static uses_processor_config = true;
-    static uses_chat_template_file = true;
 
     constructor(config, components, chat_template) {
         super(config, components, chat_template);
@@ -29,7 +28,8 @@ export class Gemma4Processor extends Processor {
         const [config, tokenizer, chat_template] = await Promise.all([
             getModelJSON(pretrained_model_name_or_path, PROCESSOR_NAME, true, options),
             AutoTokenizer.from_pretrained(pretrained_model_name_or_path, options),
-            getModelText(pretrained_model_name_or_path, CHAT_TEMPLATE_NAME, false, options),
+            // Optional: without it, the tokenizer's chat template is used.
+            getModelText(pretrained_model_name_or_path, CHAT_TEMPLATE_NAME, false, options).catch(() => null),
         ]);
 
         const components = { tokenizer };

@@ -1,3 +1,6 @@
+import * as AllProcessors from '../../models/processors.js';
+import { CHAT_TEMPLATE_NAME, IMAGE_PROCESSOR_NAME } from '../constants.js';
+import { getModelJSON } from '../hub.js';
 import { AssetLoadingContext } from '../hub/AssetLoadingContext.js';
 import { get_files } from './get_files.js';
 import { get_pipeline_files } from './get_pipeline_files.js';
@@ -10,9 +13,22 @@ import { get_pipeline_files } from './get_pipeline_files.js';
 
 /**
  * @typedef {Object} CacheCheckResult
- * @property {boolean} allCached - Whether all files are cached
- * @property {FileCacheStatus[]} files - Array of files with their cache status
+ * @property {boolean} allCached - Whether all required files are cached. Optional files can remain uncached when this is `true`.
+ * @property {FileCacheStatus[]} files - Array of files with their cache status, including optional files
  */
+
+/**
+ * Whether the processor that `AutoProcessor` selects can't load without `chat_template.jinja`.
+ * Only call this when `preprocessor_config.json` is cached, so that reading it doesn't download it.
+ * @private
+ * @param {string} modelId - The model id
+ * @param {Object} options - Options including cache_dir
+ * @returns {Promise<boolean>}
+ */
+async function processor_requires_chat_template(modelId, options) {
+    const { processor_class } = await getModelJSON(modelId, IMAGE_PROCESSOR_NAME, true, options);
+    return AllProcessors[processor_class]?.uses_chat_template_file ?? false;
+}
 
 /**
  * Internal helper to check cache status for a list of files
@@ -32,15 +48,25 @@ async function check_files_cache(modelId, files, options = {}) {
         return { allCached: false, files: fileStatuses };
     }
 
-    const fileStatuses = await Promise.all(
-        files.map(async (filename) => {
-            const resource = context.resolve(modelId, filename, cache);
-            const cached = await context.match(cache, resource.cacheKeys);
-            return { file: filename, cached: !!cached };
-        }),
-    );
+    const get_status = async (filename) => {
+        const resource = context.resolve(modelId, filename, cache);
+        const cached = await context.match(cache, resource.cacheKeys);
+        return { file: filename, cached: !!cached };
+    };
+    const fileStatuses = await Promise.all(files.map(get_status));
 
-    return { allCached: fileStatuses.every((f) => f.cached), files: fileStatuses };
+    // `chat_template.jinja` is optional for a tokenizer, which falls back to the template in
+    // `tokenizer_config.json`, but some processors can't load without it.
+    const chatTemplateRequired =
+        fileStatuses.some((f) => f.file === IMAGE_PROCESSOR_NAME && f.cached) &&
+        (await processor_requires_chat_template(modelId, options));
+    if (chatTemplateRequired && !files.includes(CHAT_TEMPLATE_NAME)) {
+        // Discovery leaves the file out when its existence can't be checked (e.g., offline).
+        fileStatuses.push(await get_status(CHAT_TEMPLATE_NAME));
+    }
+
+    const allCached = fileStatuses.every((f) => f.cached || (f.file === CHAT_TEMPLATE_NAME && !chatTemplateRequired));
+    return { allCached, files: fileStatuses };
 }
 
 /**
@@ -90,6 +116,7 @@ export async function is_cached(modelId, options = {}) {
 /**
  * Checks if all files for a given model are already cached, with per-file detail.
  * Automatically determines which files are needed using get_files().
+ * Optional files are listed too, and can remain uncached when `allCached` is `true`.
  *
  * @param {string} modelId The model id (e.g., "Xenova/gpt2")
  * @param {Object} [options] Optional parameters
@@ -145,6 +172,7 @@ export async function is_pipeline_cached(task, modelId, options = {}) {
 /**
  * Checks if all files for a specific pipeline task are already cached, with per-file detail.
  * Automatically determines which components are needed based on the task.
+ * Optional files are listed too, and can remain uncached when `allCached` is `true`.
  *
  * @param {string} task - The pipeline task (e.g., "text-generation", "image-classification")
  * @param {string} modelId - The model id (e.g., "Xenova/gpt2")
