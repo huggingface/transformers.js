@@ -19,18 +19,23 @@ function has_no_spaces(text, language) {
     return 2 * cj_letters.length > letters.length;
 }
 
+/** @param {number[]} labels */
+function min_ctc_frames(labels) {
+    // Each label needs a frame, plus a blank between adjacent repeats.
+    return labels.length + labels.filter((id, i) => id === labels[i - 1]).length;
+}
+
 /**
  * Find the most likely CTC alignment of `labels`, like `torchaudio.functional.forced_align`.
- * @param {Tensor} log_probs Log-probabilities of shape `[1, num_frames, vocab_size]`.
+ * @param {Float32Array} data Log-probabilities in frame order.
+ * @param {number} vocab_size Number of classes per frame.
  * @param {number[]} labels The labels to align.
  * @param {number} blank_id The CTC blank.
  * @param {number} repeats How many times to repeat each frame.
  * @returns {[number, number][]} The start (inclusive) and end (exclusive) frame of each label.
  */
-function forced_align(log_probs, labels, blank_id, repeats) {
-    const [, num_frames, vocab_size] = log_probs.dims;
-    const data = log_probs.to('float32').data;
-    const length = num_frames * repeats;
+function forced_align(data, vocab_size, labels, blank_id, repeats) {
+    const length = (data.length / vocab_size) * repeats;
 
     // Odd states are the labels, even states are the (optional) blanks around them.
     const num_states = 2 * labels.length + 1;
@@ -68,16 +73,75 @@ function forced_align(log_probs, labels, blank_id, repeats) {
 }
 
 /**
+ * Speech missing from the transcript can attract the first or last labels of a word.
+ * Try the whole word on each side of a gap too wide for boundary refinement to bridge.
+ * @param {Float32Array} data
+ * @param {number} vocab_size
+ * @param {number[]} labels
+ * @param {number} blank_id
+ * @param {[number, number][]} spans
+ * @param {number} window Refinement radius in CTC frames.
+ * @returns {[number, number]|null} New anchors, or null if the evidence is ambiguous.
+ */
+function realign_word(data, vocab_size, labels, blank_id, spans, window) {
+    let gap = 0;
+    for (let i = 1; i < spans.length; ++i) {
+        if (spans[i][0] - spans[i - 1][1] > 2 * window) {
+            if (gap) return null;
+            gap = i;
+        }
+    }
+    if (!gap) return null;
+
+    const left = spans[gap - 1][1] + Math.floor(window);
+    const right = spans[gap][0] - Math.floor(window);
+    const required = min_ctc_frames(labels);
+    const candidates = [];
+    for (const [low, high] of [
+        [spans[0][0], left],
+        [right, spans.at(-1)[1]],
+    ]) {
+        if (high - low < required) return null;
+        const frames = data.subarray(low * vocab_size, high * vocab_size);
+        const path = forced_align(frames, vocab_size, labels, blank_id, 1);
+        let score = 0;
+        let supported = 0;
+        for (const [i, [start, end]] of path.entries()) {
+            if (start === end || (i && start - path[i - 1][1] > 2 * window)) return null;
+            // Score against blank on the same frames so a longer window has no advantage.
+            let beats_blank = false;
+            for (let t = start; t < end; ++t) {
+                const offset = t * vocab_size;
+                const gain = frames[offset + labels[i]] - frames[offset + blank_id];
+                score += gain;
+                if (gain > 0) beats_blank = true;
+            }
+            if (beats_blank) ++supported;
+        }
+        if (!Number.isFinite(score)) return null;
+        candidates.push({ start: low + path[0][0], end: low + path.at(-1)[1], score, supported });
+    }
+
+    const [early, late] = candidates;
+    if (late.start - early.end <= 2 * window || early.score === late.score) return null;
+    const [best, other] = early.score > late.score ? [early, late] : [late, early];
+    // A real pause can split a name or number. If both paths beat blank, require support for every label.
+    if (best.supported <= other.supported || (other.score > 0 && best.supported < labels.length)) return null;
+    return [best.start, best.end];
+}
+
+/**
  * Place the start and end of every word where the word boundary head scores them highest, keeping
  * the words in order, at least `min_duration` frames long, and within `window` frames of their anchors.
- * @param {Tensor} logits Word-start and word-end logits of shape `[1, num_frames, 2]`.
+ * @param {Float32Array} data Interleaved word-start and word-end logits.
  * @param {number[]} anchors Alternating word starts and ends, from the CTC alignment.
  * @param {{ window: number, penalty: number, min_duration: number }} options
+ * @param {number} [start] Earliest allowed boundary.
+ * @param {number} [end] Latest allowed boundary.
  * @returns {number[]|null} The new starts and ends, or `null` if they cannot satisfy the constraints.
  */
-function place_word_boundaries(logits, anchors, { window, penalty, min_duration }) {
-    const num_frames = logits.dims[1];
-    const data = logits.to('float32').data;
+function place_word_boundaries(data, anchors, { window, penalty, min_duration }, start = 0, end = data.length / 2) {
+    const num_frames = data.length / 2;
 
     // For each boundary, the best score (and its position) among the positions from `low` up to each position.
     /** @type {{ low: number, scores: number[], positions: number[] }[]} */
@@ -90,8 +154,8 @@ function place_word_boundaries(logits, anchors, { window, penalty, min_duration 
     };
 
     for (const [i, anchor] of anchors.entries()) {
-        const low = Math.max(0, Math.floor(anchor - window));
-        const high = Math.min(num_frames, Math.ceil(anchor + window));
+        const low = Math.max(start, Math.floor(anchor - window));
+        const high = Math.min(end, Math.ceil(anchor + window));
         const scores = [];
         const positions = [];
         for (let position = low; position <= high; ++position) {
@@ -246,32 +310,64 @@ export class CohereAsrV2Processor extends CohereAsrProcessor {
         const labels = words.flatMap(({ labels }) => labels);
         if (labels.length === 0) return { chunks: [], alignment_error: null };
 
-        // Each label needs a frame, plus one between repeated labels. For faster speech, split each frame in two.
-        const num_frames = word_timestamp_logits.dims[1];
-        const min_frames = labels.length + labels.filter((id, i) => id === labels[i - 1]).length;
+        // For faster speech, split each frame in two.
+        const [, num_frames, vocab_size] = word_timestamp_logits.dims;
+        const min_frames = min_ctc_frames(labels);
         const split = num_frames >= min_frames ? 1 : 2;
         if (num_frames * split < min_frames) {
             return { chunks: [], alignment_error: `The audio is too short for ${labels.length} CTC labels.` };
         }
 
-        // Each word spans from its first label's start to its last label's end, in spectrogram frames.
+        // Convert the CTC label spans to word boundaries in spectrogram frames.
         const frame_size = this.config.subsampling_factor / split;
-        const spans = forced_align(word_timestamp_logits, labels, blank_id, split);
-        let index = 0;
-        const anchors = words.flatMap(({ labels }) => {
-            const start = spans[index][0];
-            index += labels.length;
-            return [start * frame_size, spans[index - 1][1] * frame_size];
+        const window = this.config.word_boundary_window_frames;
+        const ctc_window = window / frame_size;
+        const data = /** @type {Float32Array} */ (word_timestamp_logits.to('float32').data);
+        const spans = forced_align(data, vocab_size, labels, blank_id, split);
+        const boundary_data = /** @type {Float32Array} */ (word_boundary_logits.to('float32').data);
+        const num_spectrogram_frames = word_boundary_logits.dims[1];
+        const boundary_peak = (anchor, channel) => {
+            const low = Math.max(0, Math.floor(anchor - window));
+            const high = Math.min(num_spectrogram_frames - 1, Math.ceil(anchor + window));
+            let score = -Infinity;
+            for (let i = low; i <= high; ++i) score = Math.max(score, boundary_data[2 * i + channel]);
+            return score;
+        };
+        const corrections = [];
+        let label_index = 0;
+        const anchors = words.flatMap(({ labels }, i) => {
+            const first = label_index;
+            label_index += labels.length;
+            const start = spans[first][0];
+            const end = spans[label_index - 1][1];
+            if (split === 1 && window > 0 && labels.length > 1 && end - start > labels.length + 2 * ctc_window) {
+                const word_spans = spans.slice(first, label_index);
+                const times = realign_word(data, vocab_size, labels, blank_id, word_spans, ctc_window);
+                if (times) corrections.push({ index: 2 * i, times: times.map((t) => t * frame_size) });
+            }
+            return [start * frame_size, end * frame_size];
         });
 
-        const boundaries = place_word_boundaries(word_boundary_logits, anchors, {
-            window: this.config.word_boundary_window_frames,
+        const options = {
+            window,
             penalty: this.config.word_boundary_penalty,
             min_duration: this.config.word_boundary_min_duration_frames,
-        });
+        };
+        const boundaries = place_word_boundaries(boundary_data, anchors, options);
+        if (boundaries) {
+            // Refine corrections separately so a neighbor can't expand into the gap.
+            for (const { index: i, times } of corrections) {
+                const supported = times.every((t, channel) => {
+                    const original = anchors[i + channel];
+                    return t === original || boundary_peak(t, channel) >= boundary_peak(original, channel);
+                });
+                if (!supported) continue;
+                const refined = place_word_boundaries(boundary_data, times, options, boundaries[i], boundaries[i + 1]);
+                if (refined) [boundaries[i], boundaries[i + 1]] = refined;
+            }
+        }
 
         const { hop_length, sampling_rate } = this.feature_extractor.config;
-        const num_spectrogram_frames = word_boundary_logits.dims[1];
         const to_seconds = (frame) => round((Math.min(frame, num_spectrogram_frames) * hop_length) / sampling_rate, 2);
         const positions = boundaries ?? anchors;
         return {

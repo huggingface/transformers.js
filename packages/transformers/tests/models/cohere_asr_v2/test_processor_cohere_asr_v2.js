@@ -62,6 +62,35 @@ export default () => {
         expect(processor.align_word_timestamps("...", logits)).toEqual({ chunks: [], alignment_error: null });
       });
 
+      it.each([
+        { reason: "a stronger late match", early: [-1, 1, -4, -4], late: [-2, -1, 4, 4], starts: [8, 160, 192], ends: [14, 193], expected: [1.6, 1.92] },
+        { reason: "a stronger early match", early: [4, 4, -1, -2], late: [-4, -4, 1, -1], starts: [186], ends: [40, 192], expected: [0.08, 0.4] },
+        { reason: "equal label support", early: [1, 1, -4, -4], late: [-1, -1, 4, 4], expected: [0.08, 1.92] },
+        { reason: "equal scores", early: [4, -3, -1, -1], late: [-1, -3, 1, 2], expected: [0.08, 1.92] },
+        { reason: "two partial matches above blank", early: [4, 4, -1, -1], late: [-1, 1, 5, 5], expected: [0.08, 1.92] },
+        { reason: "a complete late match", early: [4, 4, -1, -1], late: [1, 1, 5, 5], expected: [1.6, 1.92] },
+        { reason: "a stronger original start", early: [-1, 1, -4, -4], late: [-2, -1, 4, 4], starts: [9], expected: [0.09, 1.92] },
+        { reason: "a stronger original end", early: [4, 4, -1, -2], late: [-4, -4, 1, -1], ends: [191], expected: [0.08, 1.91] },
+      ])("times a word spanning a long gap with $reason", ({ early, late, starts, ends, expected }) => {
+        // The first two labels align to the earlier speech and the last two to the later speech.
+        // Peaks inside the gap can attract a neighbor if the corrected word is refined jointly with it.
+        const [a] = labels("a");
+        const logits = alignment_logits([a, ...new Array(23).fill(BLANK), a], { starts, ends });
+        const data = logits.word_timestamp_logits.data;
+        labels("هتدور").forEach((id, i) => {
+          data[(1 + i) * VOCAB_SIZE + id] = early[i];
+          data[(20 + i) * VOCAB_SIZE + id] = late[i];
+        });
+        expect(processor.align_word_timestamps("a هتدور a", logits, "ar")).toEqual({
+          chunks: [
+            { text: "a", timestamp: [0, 0.08] },
+            { text: "هتدور", timestamp: expected },
+            { text: "a", timestamp: [1.92, 2] },
+          ],
+          alignment_error: null,
+        });
+      });
+
       it("refines the times with the word boundary head", () => {
         const word = labels("word");
         const frames = [BLANK, BLANK, ...word, BLANK, BLANK];
