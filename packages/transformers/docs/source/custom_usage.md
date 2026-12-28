@@ -6,6 +6,43 @@
 }
 </include>
 
+## ONNX Runtime WASM files
+
+By default, in the browser, Transformers.js loads ONNX Runtime's Asyncify WASM build (`ort-wasm-simd-threaded.asyncify.mjs` and `.wasm`) from jsDelivr, matching the `onnxruntime-web` version in use (Safari below 26 without WebGPU gets the plain `ort-wasm-simd-threaded.mjs` and `.wasm`). When `env.useWasmCache` is on, the files are cached after the first load.
+
+### Self-hosted or offline files
+
+To serve the files yourself (for example, to start offline), copy them from `onnxruntime-web/dist/` and point `env.backends.onnx.wasm.wasmPaths` at them before loading a model:
+
+```javascript
+import { env } from "@huggingface/transformers";
+
+env.backends.onnx.wasm.wasmPaths = {
+  mjs: "/ort/ort-wasm-simd-threaded.asyncify.mjs",
+  wasm: "/ort/ort-wasm-simd-threaded.asyncify.wasm",
+};
+```
+
+Transformers.js never replaces `wasmPaths` you set, so these paths keep working whether or not `env.useWasmJSPI` is set.
+
+### JSPI build (opt-in)
+
+ONNX Runtime also publishes a JSPI build (`ort-wasm-simd-threaded.jspi.mjs` and `.wasm`), which is smaller than the Asyncify build and can take much less memory to compile, notably in Safari. To use it, set `env.useWasmJSPI` before loading the first model:
+
+```javascript
+import { env } from "@huggingface/transformers";
+
+env.useWasmJSPI = true;
+```
+
+Both JSPI files are then loaded from jsDelivr together, in place of the Asyncify files, but only when:
+
+- the browser has both `WebAssembly.Suspending` and `WebAssembly.promising`;
+- ONNX Runtime is the bundled `onnxruntime-web`, not one injected by the runtime through `Symbol.for('onnxruntime')`;
+- you have not set `env.backends.onnx.wasm.wasmPaths` yourself.
+
+Otherwise the Asyncify build is used as before. The JSPI files are separate downloads: an app that caches the Asyncify files for offline use needs to load the JSPI files once while online before relying on them offline. To self-host the JSPI build, set `wasmPaths` to the `.jspi.mjs` and `.jspi.wasm` files instead.
+
 ## Resource-loading precedence
 
 Global `env` values are defaults. A loader's `options.env` object can override only the session-scopable resource-loading fields: `allowRemoteModels`, `remoteHost`, `remotePathTemplate`, `allowLocalModels`, `localModelPath`, `fetch`, `hfToken`, and `cacheDir`. Cache backend selection, filesystem capability, logging, and backend settings remain global.

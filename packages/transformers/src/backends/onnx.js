@@ -95,8 +95,9 @@ const supportedDevices = [];
 let defaultDevices;
 let ONNX;
 const ORT_SYMBOL = Symbol.for('onnxruntime');
+const IS_ORT_INJECTED = ORT_SYMBOL in globalThis;
 
-if (ORT_SYMBOL in globalThis) {
+if (IS_ORT_INJECTED) {
     // If the JS runtime exposes their own ONNX runtime, use it
     ONNX = globalThis[ORT_SYMBOL];
 } else if (apis.IS_NODE_ENV) {
@@ -203,6 +204,47 @@ let webInitChain = Promise.resolve();
 let wasmLoadPromise = null;
 
 /**
+ * The `wasmPaths` object Transformers.js set by default on import, with a copy of its URLs and the CDN prefix
+ * they share. `null` if Transformers.js set no default (e.g., `wasmPaths` were set before import).
+ * @type {{ paths: object, mjs: string, wasm: string, prefix: string }|null}
+ */
+let defaultWasmPaths = null;
+
+/**
+ * Switch the default `wasmPaths` to onnxruntime-web's JSPI build when `env.useWasmJSPI` is set.
+ * This runs once, before the first session is created, so `env.useWasmJSPI` can be set after import.
+ *
+ * The default (Asyncify) paths are kept unless all of these hold:
+ * - `env.useWasmJSPI` is `true`;
+ * - ONNX Runtime is the bundled onnxruntime-web, not one injected through `Symbol.for('onnxruntime')`
+ *   (other versions may not publish the JSPI files: ORT Web 1.23.2 does not);
+ * - `wasmPaths` still hold the defaults: paths set by the user (e.g., self-hosted Asyncify files for offline use)
+ *   are never replaced;
+ * - the runtime has both `WebAssembly.Suspending` and `WebAssembly.promising`, which the JSPI factory uses.
+ */
+function selectWasmBuild() {
+    if (!env.useWasmJSPI || IS_ORT_INJECTED || !defaultWasmPaths) return;
+
+    const paths = /** @type {any} */ (ONNX_ENV.wasm.wasmPaths);
+    if (
+        paths !== defaultWasmPaths.paths ||
+        paths.mjs !== defaultWasmPaths.mjs ||
+        paths.wasm !== defaultWasmPaths.wasm
+    ) {
+        return;
+    }
+
+    const wasm = /** @type {any} */ (globalThis.WebAssembly);
+    if (typeof wasm?.Suspending !== 'function' || typeof wasm?.promising !== 'function') return;
+
+    // The factory (.mjs) and the binary (.wasm) must come from the same build, so they are switched together.
+    ONNX_ENV.wasm.wasmPaths = {
+        mjs: `${defaultWasmPaths.prefix}ort-wasm-simd-threaded.jspi.mjs`,
+        wasm: `${defaultWasmPaths.prefix}ort-wasm-simd-threaded.jspi.wasm`,
+    };
+}
+
+/**
  * Ensures the WASM binary is loaded and cached before creating an inference session.
  * Only runs once, even if called multiple times.
  *
@@ -213,6 +255,8 @@ async function ensureWasmLoaded() {
     if (wasmLoadPromise) {
         return wasmLoadPromise;
     }
+
+    selectWasmBuild();
 
     // Check if we should load the WASM binary
     const shouldUseWasmCache =
@@ -390,10 +434,12 @@ if (ONNX_ENV) {
                 wasmPathSuffix = '';
             }
 
-            ONNX_ENV.wasm.wasmPaths = {
+            const wasmPaths = {
                 mjs: `${wasmPathPrefix}ort-wasm-simd-threaded${wasmPathSuffix}.mjs`,
                 wasm: `${wasmPathPrefix}ort-wasm-simd-threaded${wasmPathSuffix}.wasm`,
             };
+            ONNX_ENV.wasm.wasmPaths = wasmPaths;
+            defaultWasmPaths = { paths: wasmPaths, mjs: wasmPaths.mjs, wasm: wasmPaths.wasm, prefix: wasmPathPrefix };
         }
 
         // Users may wish to proxy the WASM backend to prevent the UI from freezing,
