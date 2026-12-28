@@ -105,6 +105,13 @@ export class SenseVoiceFeatureExtractor extends FeatureExtractor {
      */
     async _call(audio) {
         validate_audio_inputs(audio, 'SenseVoiceFeatureExtractor');
+        if (audio.length < this.frame_length) {
+            // Kaldi fbank (`snip_edges`) yields no frames for audio shorter than one window.
+            throw new Error(
+                `Audio is too short: got ${audio.length} samples, but at least ${this.frame_length} ` +
+                    `(${this.config.frame_length} ms at ${this.config.sampling_rate} Hz) are required.`,
+            );
+        }
 
         const fbank = await this._extract_fbank_features(audio);
         const features = this._apply_lfr_cmvn(fbank);

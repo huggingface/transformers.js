@@ -51,7 +51,7 @@ export default () => {
     );
 
     it(
-      "frame count divisible by lfr_n",
+      "one second (98 fbank frames)",
       async () => {
         const { input_features } = await feature_extractor(signal(16000));
         expect(input_features.dims).toEqual([1, 17, 560]);
@@ -60,6 +60,27 @@ export default () => {
         expect(input_features.data[559]).toBeCloseTo(-1.39304, 3);
         expect(input_features.data[1000]).toBeCloseTo(1.00844, 3);
         expect(input_features.data.at(-1)).toBeCloseTo(-0.19501, 3);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "fbank frame count at the lfr_n boundary",
+      async () => {
+        // 96 fbank frames (divisible by lfr_n = 6) -> 16 LFR frames; one more frame -> 17.
+        expect((await feature_extractor(signal(15759))).input_features.dims).toEqual([1, 16, 560]);
+        expect((await feature_extractor(signal(15760))).input_features.dims).toEqual([1, 17, 560]);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "audio shorter than one window",
+      async () => {
+        expect((await feature_extractor(signal(400))).input_features.dims).toEqual([1, 1, 560]);
+        for (const n of [399, 160, 1]) {
+          await expect(feature_extractor(signal(n))).rejects.toThrow("Audio is too short");
+        }
       },
       MAX_TEST_EXECUTION_TIME,
     );

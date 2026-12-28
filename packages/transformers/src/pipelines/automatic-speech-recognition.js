@@ -208,13 +208,19 @@ export class AutomaticSpeechRecognitionPipeline
         const config = /** @type {any} */ (this.model.config);
         let language;
         if (kwargs.language) {
-            const name = kwargs.language.toLowerCase();
+            // Accept a code ("yue"), its special token ("<|yue|>") or a language name ("Cantonese").
+            const name = kwargs.language.toLowerCase().replace(/^<\|(.+)\|>$/, '$1');
             let code = name;
             if (!(name in config.lid_dict)) {
-                try {
-                    // Map a language name to its code (e.g., "chinese" -> "zh", "cantonese" -> "yue").
-                    code = whisper_language_to_code(name);
-                } catch {}
+                if (name === 'cantonese') {
+                    // Not in the Whisper language table.
+                    code = 'yue';
+                } else {
+                    try {
+                        // Map a language name to its code (e.g., "chinese" -> "zh").
+                        code = whisper_language_to_code(name);
+                    } catch {}
+                }
             }
             const id = config.lid_dict[code];
             if (id === undefined) {
