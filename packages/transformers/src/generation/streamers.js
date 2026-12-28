@@ -21,31 +21,14 @@
  */
 
 import { apis } from '../env.js';
-import { WhisperTokenizer } from '../models/whisper/tokenization_whisper.js';
 import { PreTrainedTokenizer } from '../tokenization_utils.js';
 
-// Byte tokens (e.g. "<0xF0>") of tokenizers with a `ByteFallback` decoder.
+// Byte tokens (e.g. "<0xF0>") of tokenizers with a `ByteFallback` decoder. Same pattern as in tokenizers.js.
 const BYTE_TOKEN_REGEX = /^<0x[+0-9A-Fa-f][0-9A-Fa-f]>$/;
 
-// id_to_token alone misses unknown-token mapping and config-only special tokens.
-// Use the same tokenizers.js lookup as decode() before deciding on byte boundaries.
-function effective_token(tokenizer, id, skip_special_tokens) {
-    return tokenizer._tokenizer['decode_tokens']([id], skip_special_tokens)[0];
-}
-
-// The end of the text, if clean-up may still change it: a space, followed only by characters which can occur before the
-// last character of a pattern below (or nothing, if there is no such space).
-const UNSETTLED_REGEX = /(?: [ 'nver]*)?$/;
-
-/**
- * Same as `clean_up_tokenization` in tokenizers.js, which is not exported.
- * @param {string} text
- */
-const clean_up_tokenization = (text) =>
-    text
-        .replace(/ ([.?!,])/g, '$1')
-        .replace(/ ' /g, "'")
-        .replace(/ (n't|'(?:m|s|ve|re))/g, '$1');
+// Text whose end may still be changed by clean-up: a space, followed only by characters which can occur before the last
+// character of a pattern (e.g. " .", " n't" or " 've").
+const UNSETTLED_REGEX = / [ 'nver]*$/;
 
 /**
  * Incremental version of `tokenizer.decode`, for when tokenizers.js has no native `decode_stream` (e.g. Llama 2 and Gemma)
@@ -58,114 +41,57 @@ class FallbackDecodeStream {
     /**
      * @param {PreTrainedTokenizer} tokenizer
      * @param {Object} decode_kwargs
-     * @param {boolean} custom Whether an override can reinterpret IDs before decoding.
      */
-    constructor(tokenizer, decode_kwargs, custom) {
+    constructor(tokenizer, decode_kwargs) {
         this.tokenizer = tokenizer;
-        this.preserve_ids = custom;
+        this.decode_kwargs = decode_kwargs;
+        this.skipped_ids = new Set(decode_kwargs.skip_special_tokens ? tokenizer.all_special_ids : []);
         this.clean_up =
             decode_kwargs.clean_up_tokenization_spaces ?? tokenizer._tokenizer['clean_up_tokenization_spaces'];
-
-        // Defer if a later token can rewrite text or clean-up must precede a custom transformation.
-        const { decoder, model } = tokenizer._tokenizerJSON;
-        this.buffered =
-            (custom && (this.clean_up || decoder?.type === 'ByteFallback')) ||
-            (decoder && model?.end_of_word_suffix) ||
-            (decoder?.type === 'Sequence' && !can_stream_sequence(decoder.decoders, custom));
-        this.decode_kwargs = this.buffered ? decode_kwargs : { ...decode_kwargs, clean_up_tokenization_spaces: false };
 
         /** @type {bigint[]} */
         this.context_ids = []; // Tokens which produced the last piece of text
         this.context = ''; // Text of `context_ids`
         /** @type {bigint[]} */
         this.pending_ids = []; // Tokens received since then
-        this.unsettled = ''; // Decoded text which clean-up may still change
     }
 
     /** @param {bigint[]} ids */
     step(ids) {
-        if (this.buffered) {
-            for (const id of ids) this.pending_ids.push(id);
-            return '';
-        }
-        // A custom decoder can remap an ignored row, but don't interrupt a pending byte run.
-        const can_remap_row = this.preserve_ids && this.pending_ids.length === 0;
-        let last_token;
-        for (const id of ids) {
-            const token = effective_token(this.tokenizer, id, this.decode_kwargs.skip_special_tokens);
-            // Use effective tokens for byte boundaries, but let overrides see the original IDs.
-            if (token != null || this.preserve_ids) this.pending_ids.push(id);
-            if (token != null) last_token = token;
-        }
-        if (last_token == null && !can_remap_row) return '';
+        const new_ids = ids.filter((id) => !this.skipped_ids.has(Number(id)));
+        if (new_ids.length === 0) return '';
+        this.pending_ids = this.pending_ids.concat(new_ids);
 
         // Consecutive byte tokens are decoded together, and an invalid one replaces all of them (even those which formed
         // complete characters), so wait for the last one.
+        const last_token = this.tokenizer._tokenizer.id_to_token(Number(new_ids.at(-1)));
         if (BYTE_TOKEN_REGEX.test(last_token)) return '';
 
-        const text = this.decode_pending();
+        // Clean-up can span multiple tokens, so wait until the next ones can no longer change this text.
+        if (this.clean_up) {
+            const text = this.tokenizer._tokenizer.decode(this.context_ids.concat(this.pending_ids), {
+                ...this.decode_kwargs,
+                clean_up_tokenization_spaces: false,
+            });
+            if (UNSETTLED_REGEX.test(text)) return '';
+        }
+
+        const text = this.finish();
         // A trailing replacement character means that the last character may still be incomplete.
         if (text === '' || text.endsWith('\uFFFD')) return '';
 
         this.context_ids = this.pending_ids;
         this.context = this.tokenizer.decode(this.context_ids, this.decode_kwargs);
         this.pending_ids = [];
-        return this.settle(text);
+        return text;
     }
 
+    /** Decode the pending tokens, without removing them. */
     finish() {
-        if (this.buffered) return this.pending_ids.length ? this.tokenizer.decode(this.pending_ids, this.decode_kwargs) : '';
-        const text = this.pending_ids.length > 0 ? this.decode_pending() : '';
-        return this.settle(text, true);
-    }
-
-    decode_pending() {
+        if (this.pending_ids.length === 0) return '';
         const ids = this.context_ids.concat(this.pending_ids);
         return this.tokenizer.decode(ids, this.decode_kwargs).slice(this.context.length);
     }
-
-    /**
-     * Clean up the text (if enabled), and hold back the end of it if later text can still affect it.
-     * @param {string} text
-     * @param {boolean} [final=false]
-     */
-    settle(text, final = false) {
-        if (!this.clean_up) return text;
-
-        text = this.unsettled + text;
-        const end = final ? text.length : text.search(UNSETTLED_REGEX);
-        this.unsettled = text.slice(end);
-        return clean_up_tokenization(text.slice(0, end));
-    }
-}
-
-// Once tokens are combined, a subsequent rewrite can change text we've already emitted.
-// Keep streaming common byte-fallback sequences with token-local replacements and a leading strip.
-function can_stream_sequence(decoders, custom) {
-    let combined = false;
-    // An override can remap even a skipped ID to a byte before ByteFallback runs.
-    let may_create_bytes = custom;
-    let leading_strip = 0;
-    for (const { type, start = 0, stop, content } of decoders ?? []) {
-        if (type === 'Replace' && !combined) {
-            // The fallback detects bytes from raw tokens. Replacements that insert whitespace
-            // (e.g. Llama's "▁" → " ") cannot turn a non-byte token into "<0xHH>".
-            if (!/\s/.test(content)) may_create_bytes = true;
-        } else if (type === 'Strip') {
-            // Before combination Strip is token-local. Afterwards the rolling context can
-            // account for only one leading character, and the trailing edge can still move.
-            if (combined) {
-                leading_strip += start;
-                if (stop || leading_strip > 1) return false;
-            }
-            may_create_bytes = true;
-        } else if (type === 'Fuse' || (type === 'ByteFallback' && !combined && !may_create_bytes)) {
-            combined = true;
-        } else {
-            return false;
-        }
-    }
-    return true;
 }
 
 /**
@@ -176,59 +102,11 @@ function can_stream_sequence(decoders, custom) {
 function create_decode_stream(tokenizer, decode_kwargs) {
     // The native stream bypasses these methods, so it can only be used if they aren't overridden.
     const { decode, decode_single } = PreTrainedTokenizer.prototype;
-    const overridden = tokenizer.decode !== decode || tokenizer.decode_single !== decode_single;
-    if (!overridden) {
-        const stream = tokenizer._tokenizer.decode_stream(decode_kwargs);
-        if (stream) return stream;
-    }
-
-    // Whisper delegates plain text to the base decoder, so clean-up can run incrementally.
-    const plain_whisper =
-        tokenizer.decode === WhisperTokenizer.prototype.decode &&
-        tokenizer.decode_single === decode_single &&
-        !decode_kwargs.decode_with_timestamps;
-    return new FallbackDecodeStream(tokenizer, decode_kwargs, overridden && !plain_whisper);
-}
-
-// Timestamp tokens separate chunks, but can fall inside a UTF-8 character.
-function finish_whisper_chunk(stream) {
-    const { pending_ids, tokenizer, decode_kwargs } = stream;
-    // An override can remap a partial byte token to complete text. Check its output
-    // first, just as step() does for incremental decoding.
-    if (stream.buffered && stream.preserve_ids && pending_ids.length) {
-        const text = stream.finish();
-        if (!text.endsWith('\uFFFD')) {
-            stream.pending_ids = [];
-            return text;
-        }
-    }
-
-    // At most three bytes of one UTF-8 character can be incomplete, but one token
-    // may finish a preceding character and start another. Check each link once.
-    const suffix = [];
-    let end = pending_ids.length;
-    for (let i = end - 1; i >= 0 && suffix.length < 3; --i) {
-        const id = Number(pending_ids[i]);
-        if (!effective_token(tokenizer, id, decode_kwargs.skip_special_tokens)) continue;
-        suffix.unshift(id);
-        const bytes = tokenizer._tokenizer.decode_stream({
-            skip_special_tokens: decode_kwargs.skip_special_tokens,
-            clean_up_tokenization_spaces: false,
-        });
-        if (!bytes) break;
-        const text = bytes.step(suffix);
-        if (bytes.finish()) {
-            end = i;
-            // An orphaned continuation at the front can belong to the preceding
-            // token. Probe that prefix without replaying the suffix we just found.
-            if (!text.startsWith('\uFFFD')) break;
-            suffix.length = 0;
-        }
-    }
-    const carry = pending_ids.splice(end);
-    const text = stream.finish();
-    stream.pending_ids = carry;
-    return text;
+    const native_stream =
+        tokenizer.decode === decode && tokenizer.decode_single === decode_single
+            ? tokenizer._tokenizer.decode_stream(decode_kwargs)
+            : null;
+    return native_stream ?? new FallbackDecodeStream(tokenizer, decode_kwargs);
 }
 
 /**
@@ -254,12 +132,8 @@ export class BaseStreamer {
 const stdout_write = apis.IS_PROCESS_AVAILABLE ? (x) => process.stdout.write(x) : (x) => console.log(x);
 
 /**
- * Streams complete characters to `callback_function` (stdout by default).
- *
- * The streamer retains token IDs and delivers text at `end()` when a decoder sequence
- * can rewrite earlier text, fallback decoding replaces word suffixes, or a custom decoder
- * uses clean-up or `ByteFallback`. `token_callback_function` still receives
- * each input row immediately, except for a prompt skipped with `skip_prompt`.
+ * Simple text streamer that prints the token(s) to stdout as soon as they are decoded.
+ * Characters split across multiple tokens are only printed once complete.
  */
 export class TextStreamer extends BaseStreamer {
     /**
@@ -297,7 +171,7 @@ export class TextStreamer extends BaseStreamer {
     }
 
     /**
-     * Receives a row of tokens and delivers any text that is ready to display.
+     * Receives tokens, decodes them, and prints them to stdout as soon as they are decoded.
      * @param {bigint[][]} value
      */
     put(value) {
@@ -350,10 +224,6 @@ export class TextStreamer extends BaseStreamer {
  *  - A new token is generated (callback_function)
  *  - A chunk ends (on_chunk_end)
  *  - The stream is finalized (on_finalize)
- *
- * Text clean-up runs independently for each timestamped chunk. For example, a period at the
- * start of a chunk cannot remove a space from the preceding chunk, so joined text may differ
- * from decoding all tokens at once. An incomplete UTF-8 character carries over to the next chunk.
  */
 export class WhisperTextStreamer extends TextStreamer {
     /**
@@ -416,10 +286,9 @@ export class WhisperTextStreamer extends TextStreamer {
             if (offset >= 0) {
                 const time = offset * this.time_precision;
                 if (this.waiting_for_timestamp) {
-                    if (this.decode_stream instanceof FallbackDecodeStream) {
-                        this.on_finalized_text(finish_whisper_chunk(this.decode_stream), false);
-                    } else if (this.decode_stream) {
-                        const text = this.decode_stream.finish();
+                    // Print any text which clean-up is holding back. An incomplete character is left for the next chunk.
+                    const text = this.decode_stream?.finish() ?? '';
+                    if (!text.endsWith('\uFFFD')) {
                         this.decode_stream = null;
                         this.on_finalized_text(text, false);
                     }
