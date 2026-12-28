@@ -403,22 +403,19 @@ export function getCacheNames(config, options) {
             }
         }
         return names;
-    } else if (['gemma4', 'gemma4_text'].includes(config.model_type)) {
-        const c = /** @type {any} */ (
-            config.model_type === 'gemma4' ? /** @type {any} */ (config).text_config : config
-        );
-        const num_hidden_layers = c.num_hidden_layers;
-        const num_kv_shared_layers = c.num_kv_shared_layers ?? 0;
-        const num_kv_layers = num_hidden_layers - num_kv_shared_layers;
-
-        for (let i = 0; i < num_kv_layers; ++i) {
-            names.add(`${pkv_prefix}.${i}.key`);
-            names.add(`${pkv_prefix}.${i}.value`);
+    } else if (['gemma4', 'gemma4_text', 'nanbeige'].includes(config.model_type)) {
+        let num_kv_layers;
+        if (config.model_type === 'nanbeige') {
+            const { num_hidden_layers, num_loops, loop_loss_weights } = /** @type {any} */ (config);
+            const loops = loop_loss_weights?.length ? loop_loss_weights.length + 1 : (num_loops ?? 1);
+            num_kv_layers = num_hidden_layers * loops;
+        } else {
+            const c = /** @type {any} */ (
+                config.model_type === 'gemma4' ? /** @type {any} */ (config).text_config : config
+            );
+            num_kv_layers = c.num_hidden_layers - (c.num_kv_shared_layers ?? 0);
         }
-        return names;
-    } else if (config.model_type === 'nanbeige') {
-        const { num_hidden_layers, num_loops } = /** @type {any} */ (config);
-        const num_kv_layers = num_hidden_layers * (num_loops ?? 1);
+
         for (let i = 0; i < num_kv_layers; ++i) {
             names.add(`${pkv_prefix}.${i}.key`);
             names.add(`${pkv_prefix}.${i}.value`);
