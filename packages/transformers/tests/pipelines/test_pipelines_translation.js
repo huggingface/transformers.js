@@ -134,8 +134,10 @@ export default () => {
       ]);
     });
 
-    it("generates up to the maximum length by default", async () => {
+    it("generates up to the maximum length", async () => {
       await pipe("hello", languages);
+      expect(generate.mock.calls.at(-1)[0].max_new_tokens).toBe(7);
+      await pipe("hello", { ...languages, max_new_tokens: 100 });
       expect(generate.mock.calls.at(-1)[0].max_new_tokens).toBe(7);
       await pipe("hello", { ...languages, max_new_tokens: 5 });
       expect(generate.mock.calls.at(-1)[0].max_new_tokens).toBe(5);

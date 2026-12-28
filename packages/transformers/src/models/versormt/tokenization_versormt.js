@@ -30,8 +30,9 @@ export class VersorMTTokenizer extends PreTrainedTokenizer {
             );
         }
 
-        // By default, allow translations of any length the model supports (excluding the decoder start token).
-        generate_kwargs.max_new_tokens ??= this.model_max_length - 1;
+        // Allow translations of any length the model supports (excluding the decoder start token).
+        const max_new_tokens = this.model_max_length - 1;
+        generate_kwargs.max_new_tokens = Math.min(generate_kwargs.max_new_tokens ?? max_new_tokens, max_new_tokens);
 
         return {
             ...this._call(raw_inputs, tokenizer_options),
