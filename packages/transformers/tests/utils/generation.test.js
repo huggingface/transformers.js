@@ -11,6 +11,7 @@ import {
 
   // Other
   TextStreamer,
+  WhisperTextStreamer,
   DynamicCache,
   StoppingCriteria,
   random,
@@ -475,7 +476,7 @@ describe("Streamers", () => {
       );
     });
 
-    it.each(["Xenova/gpt2", LLAMA])(
+    it.each(["Xenova/gpt2", LLAMA, "onnx-internal-testing/tiny-random-Lfm2ForCausalLM"])(
       "only prints complete characters, without waiting for a space (%s)",
       async (model_id) => {
         const tokenizer = await AutoTokenizer.from_pretrained(model_id);
@@ -524,6 +525,32 @@ describe("Streamers", () => {
       MAX_TEST_EXECUTION_TIME,
     );
 
+    // [name, decode_kwargs, tokens of each chunk, expected events]
+    it.each([
+      ["word held back by clean-up", clean_up, [[1000, 1239], [1000]], ["start", "ale", " never", "end", "start", "ale", "end"]],
+      ["character split across chunks", {}, [[1000, 47249], [222]], ["start", "ale", "end", "start", "😀", "end"]],
+      ["same, with clean-up", clean_up, [[1000, 30325], [222]], ["start", "ale", "end", "start", " 😀", "end"]],
+    ])(
+      "prints text in the correct Whisper chunk (%s)",
+      async (_, decode_kwargs, chunks, expected) => {
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        const events = [];
+        const streamer = new WhisperTextStreamer(tokenizer, {
+          decode_kwargs,
+          callback_function: (x) => events.push(x),
+          on_chunk_start: () => events.push("start"),
+          on_chunk_end: () => events.push("end"),
+        });
+        const timestamp = tokenizer.timestamp_begin;
+        for (const id of chunks.flatMap((ids) => [timestamp, ...ids, timestamp + 10])) {
+          streamer.put([[BigInt(id)]]);
+        }
+        streamer.end();
+        expect(events).toEqual(expected);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
     it.each(["decode", "decode_single"])(
       "respects a custom tokenizer %s",
       async (method) => {
@@ -534,6 +561,9 @@ describe("Streamers", () => {
         };
         const { before_end } = stream(tokenizer, one_by_one(tokenizer.encode("hello world")));
         expect(before_end).toBe("HELLO WORLD");
+        const ids = [258, 705, 82]; // he 's
+        expect(tokenizer.decode(ids, clean_up)).toBe("HE'S");
+        expect_to_match_decode(tokenizer, ids, clean_up);
       },
       MAX_TEST_EXECUTION_TIME,
     );
