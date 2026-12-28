@@ -34,17 +34,21 @@ export class FileResponse {
 
             this.updateContentType();
 
-            const stream = fs.createReadStream(filePath);
-            this.body = new ReadableStream({
-                start(controller) {
-                    stream.on('data', (chunk) => controller.enqueue(chunk));
-                    stream.on('end', () => controller.close());
-                    stream.on('error', (err) => controller.error(err));
+            let chunks;
+            this.body = new ReadableStream(
+                {
+                    async pull(controller) {
+                        chunks ??= fs.createReadStream(filePath)[Symbol.asyncIterator]();
+                        const { done, value } = await chunks.next();
+                        if (done) controller.close();
+                        else controller.enqueue(value);
+                    },
+                    async cancel() {
+                        await chunks?.return();
+                    },
                 },
-                cancel() {
-                    stream.destroy();
-                },
-            });
+                { highWaterMark: 0 },
+            );
         } else {
             this.status = 404;
             this.statusText = 'Not Found';

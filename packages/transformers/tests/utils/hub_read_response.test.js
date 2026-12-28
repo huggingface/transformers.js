@@ -1,6 +1,29 @@
+import { jest } from "@jest/globals";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import { FileResponse } from "../../src/utils/hub/FileResponse.js";
 import { env } from "../../src/env.js";
 import { getModelFile } from "../../src/utils/hub.js";
 import { readResponse } from "../../src/utils/hub/utils.js";
+
+describe("FileResponse", () => {
+  it("opens the file stream only when the body is read", async () => {
+    const path = fileURLToPath(import.meta.url);
+    const createReadStream = jest.spyOn(fs, "createReadStream");
+    try {
+      const response = new FileResponse(path);
+      expect(response.filePath).toBe(path);
+      const expected = await fs.promises.readFile(path);
+      expect(createReadStream).not.toHaveBeenCalled();
+
+      const bytes = await readResponse(response, () => {});
+      expect(Buffer.from(bytes)).toEqual(expected);
+      expect(createReadStream).toHaveBeenCalledTimes(1);
+    } finally {
+      createReadStream.mockRestore();
+    }
+  });
+});
 
 describe("readResponse", () => {
   it("does not pad a short body out to Content-Length", async () => {
