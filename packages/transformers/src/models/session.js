@@ -90,18 +90,19 @@ async function getSession(
         );
     }
 
-    const bufferOrPathPromise = getCoreModelFile(pretrained_model_name_or_path, fileName, options, suffix);
-
     // Handle onnx external data files
     const use_external_data_format = options.use_external_data_format ?? custom_config.use_external_data_format;
-    const externalData = await getModelDataFiles(
-        pretrained_model_name_or_path,
-        fileName,
-        suffix,
-        options,
-        use_external_data_format,
-        session_options,
-    );
+    const [buffer_or_path, externalData] = await Promise.all([
+        getCoreModelFile(pretrained_model_name_or_path, fileName, options, suffix),
+        getModelDataFiles(
+            pretrained_model_name_or_path,
+            fileName,
+            suffix,
+            options,
+            use_external_data_format,
+            session_options,
+        ),
+    ]);
 
     if (externalData.length > 0 && (!apis.IS_NODE_ENV || externalData.some((data) => typeof data !== 'string'))) {
         session_options.externalData = externalData;
@@ -123,7 +124,6 @@ async function getSession(
         }
     }
 
-    const buffer_or_path = await bufferOrPathPromise;
     const session_config = {
         dtype: selectedDtype,
         device: selectedDevice,
@@ -143,22 +143,28 @@ async function getSession(
  * @private
  */
 export async function constructSessions(pretrained_model_name_or_path, names, options, cache_sessions = undefined) {
-    return Object.fromEntries(
-        await Promise.all(
-            Object.keys(names).map(async (name) => {
-                const cache_config = cache_sessions?.[name] ?? false;
-                const { buffer_or_path, session_options, session_config } = await getSession(
-                    pretrained_model_name_or_path,
-                    names[name],
-                    options,
-                    cache_config,
-                    name,
-                );
-                const session = await createInferenceSession(buffer_or_path, session_options, session_config);
-                return [name, session];
-            }),
-        ),
-    );
+    const keys = Object.keys(names);
+    const promises = keys.map(async (name) => {
+        const cache_config = cache_sessions?.[name] ?? false;
+        const { buffer_or_path, session_options, session_config } = await getSession(
+            pretrained_model_name_or_path,
+            names[name],
+            options,
+            cache_config,
+            name,
+        );
+        return await createInferenceSession(buffer_or_path, session_options, session_config);
+    });
+    try {
+        const sessions = await Promise.all(promises);
+        return Object.fromEntries(keys.map((name, i) => [name, sessions[i]]));
+    } catch (error) {
+        // Release the other sessions, including those which are still loading.
+        for (const promise of promises) {
+            promise.then((session) => session.release?.()).catch(() => {});
+        }
+        throw error;
+    }
 }
 
 /**

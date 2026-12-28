@@ -104,6 +104,7 @@ export { MODEL_TYPES } from './session_config.js';
  * and is merged in at lookup time by `resolveTypeConfig` to avoid duplication.
  */
 const MODEL_RUNTIME_CONFIG = {
+    [MODEL_TYPES.GradiumPhononTTS]: { can_generate: true },
     [MODEL_TYPES.DecoderOnly]: {
         can_generate: true,
         forward: decoder_forward,
@@ -534,13 +535,8 @@ export class PreTrainedModel extends Callable {
             if (generation_config.temperature !== null && generation_config.temperature !== 1.0) {
                 processors.push(new TemperatureLogitsWarper(generation_config.temperature));
             }
-            // TODO: Add TopPLogitsWarper and TopKLogitsWarper
-            // if (generation_config.top_k !== null && generation_config.top_k !== 0) {
-            //     processors.push(new TopKLogitsWarper(generation_config.top_k));
-            // }
-            // if (generation_config.top_p !== null && generation_config.top_p < 1.0) {
-            //     processors.push(new TopPLogitsWarper(generation_config.top_p));
-            // }
+            // NOTE: `top_k` and `top_p` are applied by the sampler (see `MultinomialSampler`), so that
+            // they see the scores after the caller's logits processors have run.
         }
 
         if (logits_processor !== null) {
@@ -925,20 +921,12 @@ export class PreTrainedModel extends Callable {
         // 9. prepare stopping criteria
         const prepared_stopping_criteria = this._get_stopping_criteria(generation_config, stopping_criteria);
 
-        // /** @type {number[]} */
-        // let eos_token_ids = generation_config.eos_token_id;
-        // if (eos_token_ids !== null && !Array.isArray(eos_token_ids)) {
-        //     eos_token_ids = [eos_token_ids];
-        // }
+        const numInputs = input_ids.dims[0];
 
-        const numInputs = model_inputs[model_input_name].dims.at(0);
-
-        // TODO:
-        // done is a list of booleans to keep track of which inputs are done
-        // const done = new Array(numInputs).fill(false);
-        // For efficiency purposes, we remove completed rows from model_inputs
-        // when the beam is complete, and we keep track of the row index
-        // const rowIndexToBatchIndex = new Map();
+        // Keep track of which sequences are finished. These are padded until all others are finished too.
+        const finished = new Array(numInputs).fill(false);
+        const { pad_token_id, eos_token_id } = generation_config;
+        const pad_token = BigInt(pad_token_id ?? [eos_token_id].flat()[0] ?? 0);
 
         const sampler = LogitsSampler.getSampler(generation_config);
 
@@ -1000,6 +988,12 @@ export class PreTrainedModel extends Callable {
             // const new_kv_cache = [];// NOTE: Only used for beam search when concatenating new kv
             // Loop over each batch
             for (let batch_idx = 0; batch_idx < next_tokens_scores.dims.at(0); ++batch_idx) {
+                if (finished[batch_idx]) {
+                    all_input_ids[batch_idx].push(pad_token);
+                    generated_input_ids.push([pad_token]);
+                    continue;
+                }
+
                 const logs = next_tokens_scores[batch_idx];
 
                 const sampledTokens = await sampler(logs);
@@ -1019,8 +1013,8 @@ export class PreTrainedModel extends Callable {
                 streamer.put(generated_input_ids);
             }
 
-            const stop = prepared_stopping_criteria(all_input_ids);
-            if (stop.every((x) => x)) {
+            prepared_stopping_criteria(all_input_ids).forEach((stop, i) => (finished[i] ||= stop));
+            if (finished.every((x) => x)) {
                 break;
             }
 
@@ -1036,7 +1030,6 @@ export class PreTrainedModel extends Callable {
             streamer.end();
         }
 
-        // TODO: ensure all_input_ids is padded correctly...
         const sequences = new Tensor('int64', all_input_ids.flat(), [all_input_ids.length, all_input_ids[0].length]);
 
         // Update past key values from the final forward pass
@@ -1218,11 +1211,16 @@ export function getPastKeyValues(decoderResults, pastKeyValues) {
                 // Standard cache architecture
                 .replace('present', 'past_key_values');
             const is_encoder_pkv = name.includes('encoder');
-            if (is_encoder_pkv && pastKeyValues) {
+            if (is_encoder_pkv && pastKeyValues?.[newName]) {
                 // Optimization introduced by optimum to reuse past key values.
                 // So, we just replace the constant outputs (`decoderResults[name]`) with the previous past key values.
                 // https://github.com/huggingface/optimum/blob/0bf2c05fb7e1182b52d21b703cfc95fd9e4ea3dc/optimum/onnxruntime/base.py#L677-L704
                 pkvs[newName] = pastKeyValues[newName];
+
+                // The new outputs are never used, so free their GPU buffers.
+                if (decoderResults[name].location === 'gpu-buffer') {
+                    decoderResults[name].dispose();
+                }
             } else {
                 pkvs[newName] = decoderResults[name];
             }
@@ -1432,7 +1430,9 @@ async function generic_text_to_text_forward(
 
         // 2. Possibly, merge text and modality values
         const modality_values = pick(kwargs, modality_input_names);
-        if (Object.keys(modality_values).length > 0) {
+        // A modality input set to `null` counts as absent, like `undefined`
+        // (e.g., Qwen-VL's `pixel_values` once a cache is in use).
+        if (Object.values(modality_values).some((x) => x != null)) {
             if (input_ids.dims[1] !== 1) {
                 const modality_features = await encode_function({
                     // Pass the modality values under its expected key.

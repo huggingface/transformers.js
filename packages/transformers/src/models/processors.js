@@ -1,5 +1,6 @@
 export * from './chatterbox/processing_chatterbox.js';
 export * from './cohere_asr/processing_cohere_asr.js';
+export * from './cohere_asr_v2/processing_cohere_asr_v2.js';
 export * from './embedding_gemma2/processing_embedding_gemma2.js';
 export * from './embedding_gemma2/video_processing_embedding_gemma2.js';
 export * from './florence2/processing_florence2.js';
@@ -21,6 +22,7 @@ export * from './owlvit/processing_owlvit.js';
 export * from './paligemma/processing_paligemma.js';
 export * from './phi3_v/processing_phi3_v.js';
 export * from './pixtral/processing_pixtral.js';
+export * from './pocket_tts/processing_pocket_tts.js';
 export * from './pyannote/processing_pyannote.js';
 export * from './qwen2_vl/processing_qwen2_vl.js';
 export * from './qwen2_5_vl/processing_qwen2_5_vl.js';
