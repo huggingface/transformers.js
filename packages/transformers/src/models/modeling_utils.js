@@ -1159,6 +1159,15 @@ export async function encoder_forward(self, model_inputs) {
         }
         encoderFeeds.inputs_embeds = await self.encode_text({ input_ids: model_inputs.input_ids });
     }
+    if (session.inputNames.includes('attention_mask') && !encoderFeeds.attention_mask) {
+        if (!encoderFeeds.input_ids) {
+            throw new Error('Both `input_ids` and `attention_mask` are missing in the model inputs.');
+        }
+        // Assign default `attention_mask` (all ones) to the `encoderFeeds` if the model expects it,
+        // but they weren't created by the tokenizer (e.g. when only `input_ids` is passed to
+        // `.generate()`), rather than letting the encoder session run with a missing input.
+        encoderFeeds.attention_mask = ones_like(encoderFeeds.input_ids);
+    }
     if (session.inputNames.includes('token_type_ids') && !encoderFeeds.token_type_ids) {
         if (!encoderFeeds.input_ids) {
             throw new Error('Both `input_ids` and `token_type_ids` are missing in the model inputs.');
