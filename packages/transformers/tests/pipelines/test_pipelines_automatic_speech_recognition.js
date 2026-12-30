@@ -1,8 +1,8 @@
-import { pipeline, AutomaticSpeechRecognitionPipeline } from "../../src/transformers.js";
+import { pipeline, AutomaticSpeechRecognitionPipeline, AutoTokenizer } from "../../src/transformers.js";
 import { load_cached_audio } from "../asset_cache.js";
 import { jest } from "@jest/globals";
 
-import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
+import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, MAX_TOKENIZER_LOAD_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
 const PIPELINE_ID = "automatic-speech-recognition";
 
@@ -535,6 +535,89 @@ export default () => {
       afterAll(async () => {
         await pipe?.dispose();
       }, MAX_MODEL_DISPOSE_TIME);
+    });
+
+    describe("CTC decode with real tokenizers", () => {
+      const sampling_rate = 16000;
+
+      /**
+       * Build a pipeline whose model emits the given argmax ids, one frame per id.
+       * @param {string} model_type
+       * @param {any} tokenizer
+       * @param {number[]} ids
+       * @param {number} vocab_size
+       */
+      const makePipe = (model_type, tokenizer, ids, vocab_size) => {
+        const processor = Object.assign(async (audio) => ({ input_values: audio }), {
+          feature_extractor: { config: { sampling_rate } },
+        });
+        const frames = ids.map((id) => {
+          const data = new Float32Array(vocab_size);
+          data[id] = 1;
+          return { data };
+        });
+        const model = Object.assign(async () => ({ logits: [frames] }), {
+          config: { model_type },
+          dispose: async () => {},
+        });
+        return new AutomaticSpeechRecognitionPipeline({
+          task: PIPELINE_ID,
+          model,
+          tokenizer,
+          processor,
+        });
+      };
+
+      describe("wav2vec2", () => {
+        /** @type {any} */
+        let tokenizer;
+        beforeAll(async () => {
+          tokenizer = await AutoTokenizer.from_pretrained("Xenova/wav2vec2-base-960h");
+        }, MAX_TOKENIZER_LOAD_TIME);
+
+        it("keeps a blank-separated repeat", async () => {
+          const pipe = makePipe("wav2vec2", tokenizer, [20, 5, 15, 0, 15, 8, 18], 32);
+          await expect(pipe(new Float32Array(sampling_rate))).resolves.toEqual({ text: "FELLOW" });
+        });
+
+        it("returns empty text for silence", async () => {
+          const pipe = makePipe("wav2vec2", tokenizer, [0, 0, 0], 32);
+          await expect(pipe(new Float32Array(sampling_rate))).resolves.toEqual({ text: "" });
+        });
+
+        it("keeps the word boundary in A | <pad> | B", async () => {
+          const pipe = makePipe("wav2vec2", tokenizer, [7, 4, 0, 4, 24], 32);
+          await expect(pipe(new Float32Array(sampling_rate))).resolves.toEqual({ text: "A  B" });
+        });
+
+        it("drops a nonblank special token after CTC grouping", async () => {
+          const pipe = makePipe("wav2vec2", tokenizer, [20, 5, 3, 15, 15, 8, 18], 32);
+          await expect(pipe(new Float32Array(sampling_rate))).resolves.toEqual({ text: "FELOW" });
+        });
+      });
+
+      describe("parakeet_ctc", () => {
+        /** @type {any} */
+        let tokenizer;
+        beforeAll(async () => {
+          tokenizer = await AutoTokenizer.from_pretrained("onnx-community/parakeet-ctc-0.6b-ONNX");
+        }, MAX_TOKENIZER_LOAD_TIME);
+
+        it("keeps the word boundary in ▁the <pad> ▁the", async () => {
+          const pipe = makePipe("parakeet_ctc", tokenizer, [5, 1024, 5], 1025);
+          await expect(pipe(new Float32Array(sampling_rate))).resolves.toEqual({ text: "the the" });
+        });
+
+        it("returns empty text for silence", async () => {
+          const pipe = makePipe("parakeet_ctc", tokenizer, [1024, 1024, 1024], 1025);
+          await expect(pipe(new Float32Array(sampling_rate))).resolves.toEqual({ text: "" });
+        });
+
+        it("drops a nonblank special token after grouping", async () => {
+          const pipe = makePipe("parakeet_ctc", tokenizer, [5, 0, 5], 1025);
+          await expect(pipe(new Float32Array(sampling_rate))).resolves.toEqual({ text: "the the" });
+        });
+      });
     });
 
     describe("moonshine", () => {
