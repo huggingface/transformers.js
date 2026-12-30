@@ -167,6 +167,18 @@ const output = await transcriber(url, { chunk_length_s: 30, stride_length_s: 5 }
 Text-to-audio generation pipeline using any `AutoModelForTextToWaveform` or `AutoModelForTextToSpectrogram`.
 This pipeline generates an audio file from an input text and optional other conditional inputs.
 
+**Example:** Phonon speech with one of the voices in the model repo.
+For direct use, prepare prompts with `PocketTTSProcessor`, then call `model.generate()` to get `audio_values`.
+```javascript
+import { pipeline } from '@huggingface/transformers';
+
+const tts = await pipeline('text-to-speech', 'onnx-community/phonon-31m-en-ONNX', { dtype: 'q4' });
+const speaker_embeddings = 'https://huggingface.co/onnx-community/phonon-31m-en-ONNX/resolve/main/voices/LMDIYE0Oa377Qh6Z.bin';
+const audio = await tts('Hello from Phonon!', { speaker_embeddings });
+await audio.save('phonon.wav');
+await tts.dispose();
+```
+
 **Example:** Generate audio from text with `onnx-community/Supertonic-TTS-ONNX`.
 ```javascript
 import { pipeline } from '@huggingface/transformers';
@@ -779,6 +791,21 @@ const output = await translator('संयुक्त राष्ट्र क
 // [{ translation_text: "Le chef de la mission de l 'ONU a déclaré qu 'il n' y a pas de solution militaire en Syria." }]
 ```
 
+**Example:** Multilingual translation with `onnx-community/versorMT-EU10-ONNX`.
+
+The available languages are `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, and `ro`.
+
+```javascript
+import { pipeline } from '@huggingface/transformers';
+
+const translator = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX');
+const output = await translator('Where is the train station?', {
+  src_lang: 'en', // English
+  tgt_lang: 'pl', // Polish
+});
+// [{ translation_text: 'Gdzie jest stacja kolejowa?' }]
+```
+
 ### `text2text-generation`
 
 **Default model:** `Xenova/flan-t5-small`
@@ -803,6 +830,11 @@ const output = await generator('how can I become more healthy?', {
 Language generation pipeline using compatible causal language models.
 This pipeline predicts the words that will follow a specified text prompt.
 For all generation parameters, see `GenerationConfig`.
+
+For chat inputs, if the tokenizer defines a `response_template`, the generated assistant message is
+parsed with it (e.g., into `reasoning_content`, `content` and `tool_calls` fields). Each sequence is cut after its
+first EOS token before parsing, `content` is always set (to `''` if the template found none), and if the output
+can't be parsed (e.g. a truncated tool call), a warning is logged and the text is returned as `content`.
 
 **Example:** Text generation with `onnx-community/SmolLM2-135M-ONNX` (default settings).
 ```javascript

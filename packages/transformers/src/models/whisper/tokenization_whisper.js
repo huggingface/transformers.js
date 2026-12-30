@@ -246,7 +246,7 @@ export class WhisperTokenizer extends PreTrainedTokenizer {
 
                             // Do not allow punctuation-only tokens to have a duration.
                             // This prevents long pauses from messing up the timestamps.
-                            const decoded_text = this.decode([token]);
+                            const decoded_text = this.decode([token]).trim();
                             if (PUNCTUATION_ONLY_REGEX.test(decoded_text)) {
                                 // Add `time_precision` to avoid overlapping timestamps
                                 end_time = round(Math.min(start_time + time_precision, end_time), 2);
@@ -548,7 +548,9 @@ export class WhisperTokenizer extends PreTrainedTokenizer {
                 outputs[outputs.length - 1].push(token);
             }
         }
-        outputs = outputs.map((s) => (typeof s === 'string' ? s : super.decode(s, decode_args)));
+        outputs = outputs
+            .filter((s) => s.length > 0) // There may be no tokens next to a timestamp
+            .map((s) => (typeof s === 'string' ? s : super.decode(s, decode_args)));
 
         return outputs.join('');
     }

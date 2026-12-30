@@ -138,15 +138,20 @@ export function softmax(arr) {
     // Compute the maximum value in the array
     const maxVal = max(arr)[0];
 
-    // Compute the exponentials of the array values
-    const exps = arr.map((x) => Math.exp(x - maxVal));
+    // NOTE: We use plain loops, since `map` and `reduce` are much slower for large arrays (e.g., logits).
+    const softmaxArr = arr.slice();
 
-    // Compute the sum of the exponentials
-    // @ts-ignore
-    const sumExps = exps.reduce((acc, val) => acc + val, 0);
+    // Compute the exponentials of the array values, and their sum
+    let sumExps = 0;
+    for (let i = 0; i < softmaxArr.length; ++i) {
+        softmaxArr[i] = Math.exp(softmaxArr[i] - maxVal);
+        sumExps += softmaxArr[i];
+    }
 
     // Compute the softmax values
-    const softmaxArr = exps.map((x) => x / sumExps);
+    for (let i = 0; i < softmaxArr.length; ++i) {
+        softmaxArr[i] = softmaxArr[i] / sumExps;
+    }
 
     return /** @type {T} */ (softmaxArr);
 }

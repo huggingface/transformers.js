@@ -20,7 +20,6 @@ import * as ONNX_WEB from 'onnxruntime-web/webgpu';
 import { loadWasmBinary, loadWasmFactory } from './utils/cacheWasm.js';
 import { isBlobURL, toAbsoluteURL } from '../utils/hub/utils.js';
 import { logger } from '../utils/logger.js';
-export { Tensor } from 'onnxruntime-common';
 
 /**
  * @typedef {import('onnxruntime-common').InferenceSession.ExecutionProviderConfig} ONNXExecutionProviders
@@ -156,6 +155,14 @@ export function getSupportedDevices() {
 
 // @ts-ignore
 const InferenceSession = ONNX.InferenceSession;
+
+/**
+ * The Tensor class of the ONNX Runtime in use. It is taken from that runtime rather than imported from
+ * `onnxruntime-common`, because ONNX Runtime's builds bundle their own copy of `onnxruntime-common`:
+ * with a second copy, tensors created here fail the runtime's `instanceof` checks (see `isONNXTensor`).
+ * @type {typeof import('onnxruntime-common').Tensor}
+ */
+export const Tensor = ONNX.Tensor;
 
 /**
  * Map a device to the execution providers to use for the given device.
@@ -296,9 +303,33 @@ export async function createInferenceSession(buffer_or_path, session_options, se
             logSeverityLevel,
             ...session_options,
         });
-    const session = await (apis.IS_WEB_ENV ? (webInitChain = webInitChain.then(load)) : load());
+    const session = await (apis.IS_WEB_ENV ? serializeOn(webInitChain, load, (next) => (webInitChain = next)) : load());
     session.config = session_config;
     return session;
+}
+
+/**
+ * Run `fn` after every earlier call queued on `chain` has settled, and hand the caller
+ * `fn`'s own result.
+ *
+ * The chain exists to serialize WASM/WebGPU work, so it must always advance. Chaining
+ * `chain.then(fn)` and storing that back would make the chain itself reject the moment
+ * one call failed; `.then(fn)` on a rejected promise skips `fn` entirely and forwards
+ * the old error, so a single failed session creation broke every later one in the
+ * process. The stored chain is therefore `result.then(noop, noop)`: a `Promise<void>` that
+ * settles when this call settles but never rejects, so the next call always runs. The
+ * caller still receives `result` itself, with its own value or rejection.
+ * @template T
+ * @param {Promise<any>} chain The current serialization chain.
+ * @param {() => Promise<T>} fn The work to run once the chain has settled.
+ * @param {(next: Promise<void>) => void} setChain Stores the advanced chain.
+ * @returns {Promise<T>} The result of `fn` for this call.
+ */
+function serializeOn(chain, fn, setChain) {
+    const result = chain.then(fn);
+    const noop = () => {};
+    setChain(result.then(noop, noop));
+    return result;
 }
 
 /**
@@ -316,7 +347,7 @@ let webInferenceChain = Promise.resolve();
  */
 export async function runInferenceSession(session, ortFeed) {
     const run = () => session.run(ortFeed);
-    return apis.IS_WEB_ENV ? (webInferenceChain = webInferenceChain.then(run)) : run();
+    return apis.IS_WEB_ENV ? serializeOn(webInferenceChain, run, (next) => (webInferenceChain = next)) : run();
 }
 
 /**
@@ -325,7 +356,7 @@ export async function runInferenceSession(session, ortFeed) {
  * @returns {boolean} Whether the object is an ONNX tensor.
  */
 export function isONNXTensor(x) {
-    return x instanceof ONNX.Tensor;
+    return x instanceof Tensor;
 }
 /** @type {import('onnxruntime-common').Env} */
 const ONNX_ENV = ONNX?.env;
