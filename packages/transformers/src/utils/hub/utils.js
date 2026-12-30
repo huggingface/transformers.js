@@ -25,23 +25,16 @@ export function pathJoin(...parts) {
  * Determines whether the given string is a valid URL.
  * @param {string|URL} string The string to test for validity as a URL.
  * @param {string[]} [protocols=null] A list of valid protocols. If specified, the protocol must be in this list.
- * @param {string[]} [validHosts=null] A list of valid hostnames. If specified, the URL's hostname must be in this list.
  * @returns {boolean} True if the string is a valid URL, false otherwise.
  */
-export function isValidUrl(string, protocols = null, validHosts = null) {
+export function isValidUrl(string, protocols = null) {
     let url;
     try {
         url = new URL(string);
     } catch (_) {
         return false;
     }
-    if (protocols && !protocols.includes(url.protocol)) {
-        return false;
-    }
-    if (validHosts && !validHosts.includes(url.hostname)) {
-        return false;
-    }
-    return true;
+    return !protocols || protocols.includes(url.protocol);
 }
 
 /**

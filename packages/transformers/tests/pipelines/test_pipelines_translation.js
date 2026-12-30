@@ -1,4 +1,5 @@
-import { pipeline, TranslationPipeline } from "../../src/transformers.js";
+import { pipeline, TranslationPipeline, VersorMTTokenizer } from "../../src/transformers.js";
+import { jest } from "@jest/globals";
 
 import { MAX_MODEL_LOAD_TIME, MAX_TEST_EXECUTION_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -30,6 +31,36 @@ export default () => {
           });
           const target = [{ translation_text: "Slovenska төсли төсли төсли" }];
           expect(output).toEqual(target);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
+        "tokenizer options",
+        async () => {
+          const build_spy = jest.spyOn(pipe.tokenizer, "_build_translation_inputs");
+          const generate_spy = jest.spyOn(pipe.model, "generate");
+
+          const text = "जीवन एक चॉकलेट बॉक्स की तरह है।";
+          const output = await pipe(text, {
+            src_lang: "hi",
+            tgt_lang: "fr",
+            max_new_tokens: 5,
+            truncation: false,
+          });
+          expect(output).toEqual([{ translation_text: "Slovenska төсли төсли төсли" }]);
+
+          const [, tokenizer_options, generate_kwargs] = build_spy.mock.calls.at(-1);
+          expect(tokenizer_options).toEqual({ padding: true, truncation: false });
+          expect(generate_kwargs).toMatchObject({ src_lang: "hi", tgt_lang: "fr" });
+          expect(generate_kwargs).not.toHaveProperty("truncation");
+
+          const [model_kwargs] = generate_spy.mock.calls.at(-1);
+          expect(model_kwargs).not.toHaveProperty("truncation");
+          expect(model_kwargs.forced_bos_token_id).toBe(pipe.tokenizer.convert_tokens_to_ids("__fr__"));
+
+          build_spy.mockRestore();
+          generate_spy.mockRestore();
         },
         MAX_TEST_EXECUTION_TIME,
       );
@@ -70,5 +101,59 @@ export default () => {
     afterAll(async () => {
       await pipe?.dispose();
     }, MAX_MODEL_DISPOSE_TIME);
+  });
+
+  describe("Translation (VersorMT)", () => {
+    const tokenizer = new VersorMTTokenizer(
+      {
+        added_tokens: [],
+        normalizer: null,
+        pre_tokenizer: { type: "Whitespace" },
+        model: { type: "WordLevel", vocab: { "<unk>": 0, hello: 1, world: 2 }, unk_token: "<unk>" },
+        post_processor: null,
+        decoder: null,
+      },
+      { languages: ["de", "en", "pl"], unk_token: "<unk>", pad_token: "<unk>", model_max_length: 8 },
+    );
+    const generate = jest.fn(async ({ input_ids }) => input_ids);
+    const pipe = new TranslationPipeline({ task: PIPELINE_ID, tokenizer, model: { config: {}, generate } });
+    const languages = { src_lang: "en", tgt_lang: "pl" };
+
+    it("passes the source and target languages to the model", async () => {
+      expect(await pipe(["hello world", "hello"], languages)).toHaveLength(2);
+
+      const [model_kwargs] = generate.mock.calls.at(-1);
+      expect(model_kwargs.languages.tolist()).toEqual([1n, 2n]);
+      expect(model_kwargs.input_ids.tolist()).toEqual([
+        [1n, 2n],
+        [1n, 0n],
+      ]);
+      expect(model_kwargs.attention_mask.tolist()).toEqual([
+        [1n, 1n],
+        [1n, 0n],
+      ]);
+    });
+
+    it("generates up to the maximum length", async () => {
+      await pipe("hello", languages);
+      expect(generate.mock.calls.at(-1)[0].max_new_tokens).toBe(7);
+      await pipe("hello", { ...languages, max_new_tokens: 100 });
+      expect(generate.mock.calls.at(-1)[0].max_new_tokens).toBe(7);
+      await pipe("hello", { ...languages, max_new_tokens: 5 });
+      expect(generate.mock.calls.at(-1)[0].max_new_tokens).toBe(5);
+    });
+
+    it("translates empty texts to empty texts", async () => {
+      const calls = generate.mock.calls.length;
+      expect(await pipe(["", " "], languages)).toEqual([{ translation_text: "" }, { translation_text: "" }]);
+      expect(generate).toHaveBeenCalledTimes(calls);
+    });
+
+    it("throws for invalid languages", async () => {
+      const message = "must be two different languages";
+      await expect(pipe("hello")).rejects.toThrow(message);
+      await expect(pipe("hello", { src_lang: "en", tgt_lang: "xx" })).rejects.toThrow(message);
+      await expect(pipe("hello", { src_lang: "en", tgt_lang: "en" })).rejects.toThrow(message);
+    });
   });
 };

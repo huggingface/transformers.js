@@ -167,6 +167,18 @@ const output = await transcriber(url, { chunk_length_s: 30, stride_length_s: 5 }
 Text-to-audio generation pipeline using any `AutoModelForTextToWaveform` or `AutoModelForTextToSpectrogram`.
 This pipeline generates an audio file from an input text and optional other conditional inputs.
 
+**Example:** Phonon speech with one of the voices in the model repo.
+For direct use, prepare prompts with `PocketTTSProcessor`, then call `model.generate()` to get `audio_values`.
+```javascript
+import { pipeline } from '@huggingface/transformers';
+
+const tts = await pipeline('text-to-speech', 'onnx-community/phonon-31m-en-ONNX', { dtype: 'q4' });
+const speaker_embeddings = 'https://huggingface.co/onnx-community/phonon-31m-en-ONNX/resolve/main/voices/LMDIYE0Oa377Qh6Z.bin';
+const audio = await tts('Hello from Phonon!', { speaker_embeddings });
+await audio.save('phonon.wav');
+await tts.dispose();
+```
+
 **Example:** Generate audio from text with `onnx-community/Supertonic-TTS-ONNX`.
 ```javascript
 import { pipeline } from '@huggingface/transformers';
@@ -777,6 +789,21 @@ const output = await translator('संयुक्त राष्ट्र क
   tgt_lang: 'fr_XX', // French
 });
 // [{ translation_text: "Le chef de la mission de l 'ONU a déclaré qu 'il n' y a pas de solution militaire en Syria." }]
+```
+
+**Example:** Multilingual translation with `onnx-community/versorMT-EU10-ONNX`.
+
+The available languages are `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, and `ro`.
+
+```javascript
+import { pipeline } from '@huggingface/transformers';
+
+const translator = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX');
+const output = await translator('Where is the train station?', {
+  src_lang: 'en', // English
+  tgt_lang: 'pl', // Polish
+});
+// [{ translation_text: 'Gdzie jest stacja kolejowa?' }]
 ```
 
 ### `text2text-generation`

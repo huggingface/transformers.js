@@ -46,6 +46,30 @@ describe("Tokenizers (model-specific)", () => {
   }
 });
 
+describe("Tokenizer clean-up", () => {
+  // [model, input, default, clean_up_tokenization_spaces=true, clean_up_tokenization_spaces=false]
+  it.each([
+    // BPE tokens contain their own spaces, so the text is unchanged by default (even if enabled in the config).
+    ["Xenova/gpt2", "He said 'so what' .", "He said 'so what' .", "He said'so what'.", "He said 'so what' ."],
+    ["onnx-community/gemma-4-E2B-it-ONNX", "He said 'so what' .", "He said 'so what' .", "He said'so what'.", "He said 'so what' ."],
+    // BPE, but decoding adds a space after every word (end of word suffix) or token (no decoder).
+    ["Xenova/clip-vit-base-patch16", "hello, world.", "hello, world. ", "hello, world. ", "hello , world . "],
+    ["jinaai/jina-reranker-v1-tiny-en", "hello, world.", "hello, world.", "hello, world.", "hello , world ."],
+    // WordPiece
+    ["Xenova/bert-base-uncased", "hello, world.", "hello, world.", "hello, world.", "hello, world."],
+  ])(
+    "%s",
+    async (model_id, text, by_default, enabled, disabled) => {
+      const tokenizer = await AutoTokenizer.from_pretrained(model_id);
+      const ids = tokenizer.encode(text, { add_special_tokens: false });
+      expect(tokenizer.decode(ids)).toBe(by_default);
+      expect(tokenizer.decode(ids, { clean_up_tokenization_spaces: true })).toBe(enabled);
+      expect(tokenizer.decode(ids, { clean_up_tokenization_spaces: false })).toBe(disabled);
+    },
+    MAX_TOKENIZER_LOAD_TIME,
+  );
+});
+
 describe("Tokenizer padding/truncation", () => {
   const inputs = ["a", "b c"];
   const text_pair = ["d e", "f g h"];

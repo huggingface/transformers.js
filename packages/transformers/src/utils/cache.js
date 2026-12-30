@@ -28,9 +28,10 @@ export async function getCache(file_cache_dir = null) {
  * @private
  * @param {import('../env.js').TransformersEnvironment} settings
  * @param {string|null} [file_cache_dir=null]
+ * @param {boolean} [local_files_only=false] Whether the load must not reach the Hub.
  * @returns {Promise<CacheInterface|null>}
  */
-export async function getCacheForEnvironment(settings, file_cache_dir = null) {
+export async function getCacheForEnvironment(settings, file_cache_dir = null, local_files_only = false) {
     // First, check if the a caching backend is available
     // If no caching mechanism available, will download the file every time
     let cache = null;
@@ -51,7 +52,10 @@ export async function getCacheForEnvironment(settings, file_cache_dir = null) {
     }
 
     if (!cache && settings.experimental_useCrossOriginStorage && CrossOriginStorage.isAvailable()) {
-        cache = new CrossOriginStorage({ fetch: settings.fetch });
+        cache = new CrossOriginStorage({
+            fetch: settings.fetch,
+            allowRemote: settings.allowRemoteModels && !local_files_only,
+        });
     }
 
     if (!cache && settings.useBrowserCache) {

@@ -28,10 +28,13 @@ import { logger } from '../utils/logger.js';
  *
  * @typedef {Object} AutomaticSpeechRecognitionSpecificParams Parameters specific to automatic-speech-recognition pipelines.
  * @property {boolean|'word'} [return_timestamps] Whether to return timestamps or not. Default is `false`.
+ * For Cohere Transcribe 2.0, both `true` and `'word'` return word-level timestamps.
  * @property {number} [chunk_length_s] The length of audio chunks to process in seconds. Default is 0 (no chunking).
  * @property {number} [stride_length_s] The length of overlap between consecutive audio chunks in seconds. If not provided, defaults to `chunk_length_s / 6`.
  * @property {boolean} [force_full_sequences] Whether to force outputting full sequences or not. Default is `false`.
  * @property {string} [language] The source language. Default is `null`, meaning it should be auto-detected. Use this to potentially improve performance if the source language is known.
+ * @property {'verbatim'|'clean'} [transcript_mode] Whether to keep (`'verbatim'`) or remove (`'clean'`) disfluencies such as fillers and repetitions.
+ * Only available for Cohere Transcribe 2.0. Default is `'verbatim'`.
  * @property {string} [task] The task to perform. Default is `null`, meaning it should be auto-detected.
  * @property {number} [num_frames] The number of frames in the input audio.
  * @typedef {import('../generation/parameters.js').GenerationFunctionParameters & AutomaticSpeechRecognitionSpecificParams} AutomaticSpeechRecognitionConfig
@@ -158,6 +161,8 @@ export class AutomaticSpeechRecognitionPipeline
                 return this._call_moonshine(audio, kwargs);
             case 'cohere_asr':
                 return this._call_cohere_asr(audio, kwargs);
+            case 'cohere_asr_v2':
+                return this._call_cohere_asr_v2(audio, kwargs);
             default:
                 throw new Error(
                     `AutomaticSpeechRecognitionPipeline does not support model type '${this.model.config.model_type}'.`,
@@ -372,6 +377,60 @@ export class AutomaticSpeechRecognitionPipeline
             // @ts-expect-error TS2339
             const full_text = this.processor.constructor.join_chunks(chunk_texts, language);
             toReturn.push({ text: full_text });
+        }
+        return single ? toReturn[0] : toReturn;
+    }
+
+    async _call_cohere_asr_v2(audio, kwargs) {
+        const { language = null, transcript_mode = null, return_timestamps = false, ...generate_kwargs } = kwargs;
+        if (![false, true, 'word'].includes(return_timestamps)) {
+            throw new Error("Cohere ASR v2 only supports word-level timestamps. Use `return_timestamps: 'word'`.");
+        }
+
+        const single = !Array.isArray(audio);
+        const batchedAudio = single ? [audio] : audio;
+
+        const processor = /** @type {import('../models/processors.js').CohereAsrV2Processor} */ (this.processor);
+        const feature_extractor = /** @type {import('../models/feature_extractors.js').CohereAsrFeatureExtractor} */ (
+            processor.feature_extractor
+        );
+        const { sampling_rate, hop_length } = feature_extractor.config;
+        const preparedAudios = await prepareAudios(this, batchedAudio, sampling_rate);
+
+        const toReturn = [];
+        for (const aud of preparedAudios) {
+            const texts = [];
+            const chunks = [];
+            let offset = 0; // start of the current audio chunk, in seconds
+            for (const audio_chunk of feature_extractor.split_audio(aud)) {
+                if (audio_chunk.length < hop_length) continue; // shorter than a single frame
+
+                const inputs = await processor(audio_chunk, { language, transcript_mode });
+                const { sequences, past_key_values, alignment_logits } = /** @type {any} */ (
+                    await this.model.generate({
+                        ...inputs,
+                        ...generate_kwargs,
+                        return_dict_in_generate: true,
+                        return_alignment_logits: !!return_timestamps,
+                    })
+                );
+                await past_key_values.dispose();
+
+                const text = processor.decode(sequences[0].tolist(), { skip_special_tokens: true }).trim();
+                texts.push(text);
+
+                if (return_timestamps) {
+                    const words = processor.align_word_timestamps(text, alignment_logits, language).chunks;
+                    for (const { text, timestamp } of words) {
+                        chunks.push({ text, timestamp: timestamp.map((time) => round(offset + time, 2)) });
+                    }
+                    offset += (inputs.input_features.dims[1] * hop_length) / sampling_rate;
+                }
+            }
+
+            // @ts-expect-error TS2339
+            const text = processor.constructor.join_chunks(texts, language);
+            toReturn.push({ text, ...(return_timestamps && { chunks }) });
         }
         return single ? toReturn[0] : toReturn;
     }

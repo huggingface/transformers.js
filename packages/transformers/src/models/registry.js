@@ -193,6 +193,7 @@ export const MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES = new Map([
     ['lite-whisper', 'LiteWhisperForConditionalGeneration'],
     ['moonshine', 'MoonshineForConditionalGeneration'],
     ['cohere_asr', 'CohereAsrForConditionalGeneration'],
+    ['cohere_asr_v2', 'CohereAsrV2ForConditionalGeneration'],
 ]);
 
 const MODEL_FOR_TEXT_TO_SPECTROGRAM_MAPPING_NAMES = new Map([['speecht5', 'SpeechT5ForTextToSpeech']]);
@@ -201,6 +202,7 @@ const MODEL_FOR_TEXT_TO_WAVEFORM_MAPPING_NAMES = new Map([
     ['vits', 'VitsModel'],
     ['musicgen', 'MusicgenForConditionalGeneration'],
     ['supertonic', 'SupertonicForConditionalGeneration'],
+    ['gradium_phonon_tts', 'GradiumPhononTTSForConditionalGeneration'],
 ]);
 
 const MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES = new Map([
@@ -254,6 +256,7 @@ export const MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES = new Map([
     ['bart', 'BartForConditionalGeneration'],
     ['mbart', 'MBartForConditionalGeneration'],
     ['marian', 'MarianMTModel'],
+    ['versormt', 'VersorMTForConditionalGeneration'],
     ['m2m_100', 'M2M100ForConditionalGeneration'],
     ['blenderbot', 'BlenderbotForConditionalGeneration'],
     ['blenderbot-small', 'BlenderbotSmallForConditionalGeneration'],
@@ -639,6 +642,11 @@ const CUSTOM_MAPPING = [
         MODEL_TYPES.ImageAudioTextToText,
     ],
     ['SupertonicForConditionalGeneration', ALL_MODEL_FILES.SupertonicForConditionalGeneration, MODEL_TYPES.Supertonic],
+    [
+        'GradiumPhononTTSForConditionalGeneration',
+        ALL_MODEL_FILES.GradiumPhononTTSForConditionalGeneration,
+        MODEL_TYPES.GradiumPhononTTS,
+    ],
     ['ChatterboxModel', ALL_MODEL_FILES.ChatterboxModel, MODEL_TYPES.Chatterbox],
     ['EmbeddingGemma2Model', ALL_MODEL_FILES.EmbeddingGemma2Model, MODEL_TYPES.MultimodalEncoder],
 

@@ -16,7 +16,7 @@ import { Text2TextGenerationPipeline } from './text2text-generation.js';
  *
  * @callback TranslationPipelineCallback Translate the text(s) given as inputs.
  * @param {string|string[]} texts Texts to be translated.
- * @param {import('../generation/parameters.js').GenerationFunctionParameters} [options] Additional keyword arguments to pass along to the generate method of the model.
+ * @param {import('./text2text-generation.js').Text2TextGenerationConfig} [options] Tokenizer options (`padding`, `truncation`) and additional keyword arguments to pass along to the generate method of the model.
  * @returns {Promise<TranslationOutput>}
  *
  * @typedef {TextPipelineConstructorArgs & TranslationPipelineCallback & Disposable} TranslationPipelineType
@@ -71,6 +71,21 @@ import { Text2TextGenerationPipeline } from './text2text-generation.js';
  *   tgt_lang: 'fr_XX', // French
  * });
  * // [{ translation_text: "Le chef de la mission de l 'ONU a déclaré qu 'il n' y a pas de solution militaire en Syria." }]
+ * ```
+ *
+ * **Example:** Multilingual translation with `onnx-community/versorMT-EU10-ONNX`.
+ *
+ * The available languages are `de`, `el`, `en`, `es`, `fr`, `it`, `nl`, `pl`, `pt`, and `ro`.
+ *
+ * ```javascript
+ * import { pipeline } from '@huggingface/transformers';
+ *
+ * const translator = await pipeline('translation', 'onnx-community/versorMT-EU10-ONNX');
+ * const output = await translator('Where is the train station?', {
+ *   src_lang: 'en', // English
+ *   tgt_lang: 'pl', // Polish
+ * });
+ * // [{ translation_text: 'Gdzie jest stacja kolejowa?' }]
  * ```
  */
 export class TranslationPipeline
