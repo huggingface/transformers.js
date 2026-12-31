@@ -53,6 +53,8 @@ Comments like "can I work on this?" or "please assign this to me" just add noise
 
 ## Pull requests
 
+Target `main` for all regular contributions, including fixes for released versions. Maintainers [backport selected changes](#maintenance-branches-and-releases) after merge.
+
 Check each of these before you open a pull request:
 
 - [ ] **There is an issue, and it has the `contributions-welcome` label.**
@@ -62,6 +64,46 @@ Check each of these before you open a pull request:
 - [ ] **New behavior has a test**, and `pnpm test` and `pnpm build` pass locally.
 - [ ] **The code is formatted** (`pnpm format`).
 - [ ] **Generated docs are up to date** if you changed JSDoc comments, README snippets, or task metadata. See [Documentation](#documentation).
+
+## Maintenance branches and releases
+
+`main` tracks the next minor or major release. Each supported release line has a branch named `MAJOR.MINOR.x` for patches. For example, `4.4.x` starts at the `4.4.0` tag and carries `4.4.1`, `4.4.2`, and subsequent patches.
+
+### Start a maintenance branch
+
+Create the branch from the published tag, even if `main` has already moved on:
+
+```bash
+git fetch origin --tags
+git branch 4.4.x 4.4.0
+git push -u origin 4.4.x
+```
+
+Apply the same branch protections as `main`. If the release predates the maintenance workflows, backport those changes first. CI runs tests and checks generated docs on both `main` and maintenance branches. The main documentation site continues to build from `main`.
+
+### Backport a change
+
+Mark eligible PRs with a label such as `backport: 4.4.x`. Candidates include bug fixes and self-contained model support that works with the released APIs. Keep breaking changes, new public APIs and broad refactors on `main`. Never merge `main` wholesale into a maintenance branch.
+
+For a squash-merged PR, use the commit SHA from `main`:
+
+```bash
+git fetch origin
+git switch -c backport/4.4.x-new-model origin/4.4.x
+git cherry-pick -x <commit-sha>
+git push -u origin HEAD
+```
+
+Open a PR against `4.4.x`, link the original PR and verify that CI passes on the maintenance branch.
+
+### Ship a patch
+
+1. Create `release-4.4.1` from the updated `4.4.x`. Update the package version, runtime version, dependent package metadata and versioned docs snippets. Run `pnpm --filter @huggingface/transformers docs-generate` and include the generated changes.
+2. Merge the release PR into `4.4.x` after CI passes. Tag the merged commit `4.4.1` (no `v` prefix) and publish the GitHub release from that tag. For an older line, leave **Set as the latest release** unchecked.
+3. Verify the npm dist-tags with `npm dist-tag ls @huggingface/transformers`. Stable releases advance `latest` unless `latest` currently points to a newer version. Older releases use a tag such as `maintenance-4.4`. Before setting that tag, the workflow stops for manual review if a newer stable patch has already been published on the same major/minor line, even if the tag does not yet exist.
+4. Delete the temporary release branch. Keep `4.4.x` for subsequent patches and leave its version bump off `main`.
+
+For a GitHub prerelease, use a SemVer prerelease version such as `4.4.1-rc.1` for both the package and Git tag. The workflow publishes it under `next`. A stable version under `next` could still satisfy ordinary npm ranges such as `~4.4.0`, so the workflow rejects it.
 
 ## Development
 

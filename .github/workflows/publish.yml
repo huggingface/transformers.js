@@ -9,6 +9,10 @@ env:
 
 permissions: {}
 
+concurrency:
+  group: publish-transformers
+  queue: max
+
 jobs:
   build:
     permissions:
@@ -26,7 +30,11 @@ jobs:
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Select npm dist-tag
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: node scripts/npm-tag.mjs >> "$GITHUB_ENV"
       - name: Publish to npm
-        run: pnpm --filter @huggingface/transformers publish --access public --no-git-checks
+        run: pnpm --filter @huggingface/transformers publish --access public --no-git-checks --tag "$NPM_TAG"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
