@@ -38,6 +38,7 @@ jobs:
           node-version: 22
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
+      - run: node --test scripts/npm-tag.test.mjs
       - run: pnpm --filter @huggingface/transformers docs-generate
       - name: Check generated docs are in sync
         run: |

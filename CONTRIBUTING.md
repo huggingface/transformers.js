@@ -100,8 +100,10 @@ Open a PR against `4.4.x`, link the original PR and verify that CI passes on the
 
 1. Create `release-4.4.1` from the updated `4.4.x`. Update the package version, runtime version, dependent package metadata and versioned docs snippets. Run `pnpm --filter @huggingface/transformers docs-generate` and include the generated changes.
 2. Merge the release PR into `4.4.x` after CI passes. Tag the merged commit `4.4.1` (no `v` prefix) and publish the GitHub release from that tag. For an older line, leave **Set as the latest release** unchecked.
-3. Verify the npm dist-tags with `npm dist-tag ls @huggingface/transformers`. Stable releases advance `latest` unless npm already has a newer stable version. Older patches use a tag such as `maintenance-4.4`. Prereleases use `next`.
+3. Verify the npm dist-tags with `npm dist-tag ls @huggingface/transformers`. Stable releases advance `latest` unless npm already has a newer stable version. Older patches use a tag such as `maintenance-4.4`. If that tag already points to a newer patch, publishing stops for manual review.
 4. Delete the temporary release branch. Keep `4.4.x` for subsequent patches and leave its version bump off `main`.
+
+For a GitHub prerelease, use a SemVer prerelease version such as `4.4.1-rc.1` for both the package and Git tag. The workflow publishes it under `next`. A stable version under `next` could still satisfy ordinary npm ranges such as `~4.4.0`, so the workflow rejects it.
 
 ## Development
 

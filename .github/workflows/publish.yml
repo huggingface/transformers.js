@@ -9,7 +9,9 @@ env:
 
 permissions: {}
 
-concurrency: publish-transformers
+concurrency:
+  group: publish-transformers
+  queue: max
 
 jobs:
   build:
@@ -31,29 +33,7 @@ jobs:
       - name: Select npm dist-tag
         env:
           PRERELEASE: ${{ github.event.release.prerelease }}
-        run: |
-          version=$(node -p "require('./packages/transformers/package.json').version")
-          if [[ "$GITHUB_REF_NAME" != "$version" ]]; then
-            echo "::error::Release tag $GITHUB_REF_NAME must match package version $version"
-            exit 1
-          fi
-
-          if [[ "$PRERELEASE" == true || "$version" == *-* ]]; then
-            tag=next
-          else
-            latest=$(npm view @huggingface/transformers@latest version)
-            stable='^[0-9]+\.[0-9]+\.[0-9]+$'
-            if [[ ! "$latest" =~ $stable || ! "$version" =~ $stable ]]; then
-              echo "::error::Cannot compare release $version with npm latest ($latest)"
-              exit 1
-            fi
-            if printf '%s\n' "$latest" "$version" | sort -V -C; then
-              tag=latest
-            else
-              tag="maintenance-${version%.*}"
-            fi
-          fi
-          echo "NPM_TAG=$tag" >> "$GITHUB_ENV"
+        run: node scripts/npm-tag.mjs >> "$GITHUB_ENV"
       - name: Publish to npm
         run: pnpm --filter @huggingface/transformers publish --access public --no-git-checks --tag "$NPM_TAG"
         env:
