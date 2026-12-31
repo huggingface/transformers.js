@@ -1,20 +1,37 @@
 import { execFileSync } from "node:child_process";
-import semver from "semver";
 import pkg from "../packages/transformers/package.json" with { type: "json" };
 
+function parseVersion(version) {
+  if (typeof version !== "string") return null;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/.exec(version);
+  if (!match) return null;
+  const [, major, minor, patch, prerelease, build] = match;
+  const numbers = [major, minor, patch];
+  if (numbers.some((n) => /^0\d/.test(n) || !Number.isSafeInteger(Number(n)))) return null;
+  // Only numeric prerelease identifiers forbid leading zeros. Build metadata does not affect ordering.
+  if (prerelease?.split(".").some((id) => !id || /^0\d+$/.test(id)) || build?.split(".").includes("")) return null;
+  return { major: Number(major), minor: Number(minor), patch: Number(patch), prerelease };
+}
+
+function compareStable(a, b) {
+  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+}
+
 export function selectTag(version, prerelease, tags) {
-  const release = semver.parse(version);
+  const release = parseVersion(version);
   if (!release) throw new Error(`Invalid package version: ${version}`);
-  if (release.prerelease.length) return "next";
+  if (release.prerelease) return "next";
   if (prerelease) throw new Error(`GitHub prereleases require a prerelease version, got ${version}`);
 
-  const latest = semver.parse(tags.latest);
-  if (!latest || latest.prerelease.length) throw new Error(`Expected a stable npm latest, got ${tags.latest}`);
-  if (semver.gte(release, latest)) return "latest";
+  const latest = parseVersion(tags.latest);
+  if (!latest || latest.prerelease) throw new Error(`Expected a stable npm latest, got ${tags.latest}`);
+  if (compareStable(release, latest) >= 0) return "latest";
 
   const tag = `maintenance-${release.major}.${release.minor}`;
-  if (Object.hasOwn(tags, tag) && semver.gt(tags[tag], release)) {
-    throw new Error(`Refusing to move ${tag} backwards from ${tags[tag]} to ${version}`);
+  if (Object.hasOwn(tags, tag)) {
+    const current = parseVersion(tags[tag]);
+    if (!current || current.prerelease) throw new Error(`Expected a stable npm ${tag}, got ${tags[tag]}`);
+    if (compareStable(current, release) > 0) throw new Error(`Refusing to move ${tag} backwards from ${tags[tag]} to ${version}`);
   }
   return tag;
 }

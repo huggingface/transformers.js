@@ -11,9 +11,6 @@ importers:
       prettier:
         specifier: 3.8.1
         version: 3.8.1
-      semver:
-        specifier: 7.8.6
-        version: 7.8.6
       typescript:
         specifier: 5.9.3
         version: 5.9.3
