@@ -367,16 +367,28 @@ function stringByte(state: JsonState, byte: number): JsonState {
         return completeValue(state, { kind: 'string', value });
     }
     if (byte === 0x5c) {
+        if ((state.stringPending ?? 0) > 0) return DEAD;
         if (isKey ? !keyEscapeAllowed(state) : !stringEscapeAllowed(state)) return DEAD;
         return { ...state, mode: isKey ? 'key-escape' : 'escape' };
     }
     if (byte < 0x20) return DEAD;
     let length = state.stringLength ?? 0;
     let pending = state.stringPending ?? 0;
-    if ((byte & 0xc0) === 0x80) {
-        pending = pending > 0 ? pending - 1 : -1;
+    if (pending > 0) {
+        // Inside a multi-byte character only a valid UTF-8 continuation keeps the
+        // string alive; anything else would leave a string that can never close.
+        if ((byte & 0xc0) !== 0x80) return DEAD;
+        const previous = (state.bytes ?? []).at(-1) ?? 0;
+        const lowest = previous === 0xe0 ? 0xa0 : previous === 0xf0 ? 0x90 : 0x80;
+        const highest = previous === 0xed ? 0x9f : previous === 0xf4 ? 0x8f : 0xbf;
+        if (byte < lowest || byte > highest) return DEAD;
+        pending--;
+    } else if ((byte & 0xc0) === 0x80 || utf8Continuations(byte) < 0) {
+        // A byte that breaks UTF-8 (a stray continuation or an invalid lead byte)
+        // would leave a string that can never close: refuse it outright.
+        return DEAD;
     } else {
-        pending = pending === 0 ? utf8Continuations(byte) : -1;
+        pending = utf8Continuations(byte);
         length++;
     }
     const bytes = [...(state.bytes ?? []), byte];
