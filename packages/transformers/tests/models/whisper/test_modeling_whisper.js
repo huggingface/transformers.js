@@ -161,11 +161,20 @@ export default () => {
           [1, tokens.length],
         );
 
-      it(
-        "one mel frame aligns one encoder frame",
-        async () => {
+      // The encoder halves the mel frames, but never to 0. With six, the units can't be confused.
+      it.each([
+        [1, 1],
+        [6, 3],
+      ])(
+        "the non-seek caller aligns %i mel frame(s) as %i encoder frame(s)",
+        async (mel_frames, encoder_frames) => {
           const { decoder_layers } = model.config;
           const frames = 1500;
+          const aligned_frames = [];
+          model._extract_token_timestamps = function (...args) {
+            aligned_frames.push(args[2]); // num_frames
+            return WhisperForConditionalGeneration.prototype._extract_token_timestamps.apply(this, args);
+          };
           let outputs;
           await with_scripted_decoder(
             ({ decoder_input_ids }) => {
@@ -178,17 +187,24 @@ export default () => {
               return { sequences: ids(tokens), cross_attentions: [Array.from({ length: decoder_layers }, () => layer)] };
             },
             async () => {
-              outputs = await model.generate({
-                inputs: full([1, 80, 3000], 0.0),
-                num_frames: 1,
-                return_token_timestamps: true,
-                alignment_heads: [[0, 0]],
-                max_new_tokens: 3,
-              });
+              try {
+                outputs = await model.generate({
+                  inputs: full([1, 80, 3000], 0.0),
+                  num_frames: mel_frames,
+                  return_token_timestamps: true,
+                  alignment_heads: [[0, 0]],
+                  max_new_tokens: 3,
+                });
+              } finally {
+                delete model._extract_token_timestamps;
+              }
             },
           );
+          expect(aligned_frames).toEqual([encoder_frames]);
+          // Finite, and no later than the last frame of the audio
+          const last_frame_time = Math.fround((encoder_frames - 1) * 0.02);
           const timestamps = outputs.token_timestamps.tolist()[0];
-          expect(timestamps.every((t) => t === 0)).toBe(true); // finite, and only the first frame
+          expect(timestamps.every((t) => t >= 0 && t <= last_frame_time)).toBe(true);
         },
         MAX_TEST_EXECUTION_TIME,
       );
