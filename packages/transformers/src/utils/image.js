@@ -572,16 +572,18 @@ export class RawImage {
             let destX = 0;
             let destY = 0;
 
+            // NOTE: We round down to whole pixels (like the sharp branch below),
+            // since the canvas API resamples the image when given fractional offsets.
             if (width_offset >= 0) {
-                sourceX = width_offset;
+                sourceX = Math.floor(width_offset);
             } else {
-                destX = -width_offset;
+                destX = Math.floor(-width_offset);
             }
 
             if (height_offset >= 0) {
-                sourceY = height_offset;
+                sourceY = Math.floor(height_offset);
             } else {
-                destY = -height_offset;
+                destY = Math.floor(-height_offset);
             }
 
             // Draw image to context, cropping in the process

@@ -2,6 +2,10 @@ import {
   // Pipelines
   pipeline,
   TextGenerationPipeline,
+
+  // Logits processors
+  LogitsProcessor,
+  LogitsProcessorList,
 } from "../../src/transformers.js";
 
 import { init } from "../init.js";
@@ -100,6 +104,43 @@ describe("Logits Processors", () => {
             ],
           });
           expect(output).toEqual(text_target);
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+    });
+
+    describe("top_k and top_p", () => {
+      it(
+        "a very small top_p is the same as greedy search",
+        async () => {
+          const text_input = "hello";
+          const greedy = await pipe(text_input, { max_new_tokens: 2 });
+          for (const top_k of [0, 50]) {
+            const output = await pipe(text_input, { max_new_tokens: 2, do_sample: true, top_k, top_p: 1e-6 });
+            expect(output).toEqual(greedy);
+          }
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+
+      it(
+        "are applied after custom logits processors",
+        async () => {
+          // Raises the score of a token which is not among the most likely tokens of the model.
+          class Boost extends LogitsProcessor {
+            _call(input_ids, logits) {
+              logits.data[77] += 1000;
+              return logits;
+            }
+          }
+          const logits_processor = new LogitsProcessorList();
+          logits_processor.push(new Boost());
+
+          const inputs = pipe.tokenizer("hello");
+          for (const options of [{ top_k: 1 }, { top_k: 1, top_p: 0.9 }, { top_k: 0, top_p: 0.9 }]) {
+            const output = await pipe.model.generate({ ...inputs, max_new_tokens: 1, do_sample: true, logits_processor, ...options });
+            expect(output.tolist()[0].at(-1)).toEqual(77n);
+          }
         },
         MAX_TEST_EXECUTION_TIME,
       );

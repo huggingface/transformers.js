@@ -138,6 +138,7 @@ const MODEL_MAPPING_NAMES_DECODER_ONLY = new Map([
     ['afmoe', 'AfmoeModel'],
     ['lfm2', 'Lfm2Model'],
     ['lfm2_moe', 'Lfm2MoeModel'],
+    ['lfm3', 'Lfm3Model'],
     ['smollm3', 'SmolLM3Model'],
     ['exaone', 'ExaoneModel'],
     ['olmo', 'OlmoModel'],
@@ -192,6 +193,7 @@ export const MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES = new Map([
     ['lite-whisper', 'LiteWhisperForConditionalGeneration'],
     ['moonshine', 'MoonshineForConditionalGeneration'],
     ['cohere_asr', 'CohereAsrForConditionalGeneration'],
+    ['cohere_asr_v2', 'CohereAsrV2ForConditionalGeneration'],
 ]);
 
 const MODEL_FOR_TEXT_TO_SPECTROGRAM_MAPPING_NAMES = new Map([['speecht5', 'SpeechT5ForTextToSpeech']]);
@@ -200,6 +202,7 @@ const MODEL_FOR_TEXT_TO_WAVEFORM_MAPPING_NAMES = new Map([
     ['vits', 'VitsModel'],
     ['musicgen', 'MusicgenForConditionalGeneration'],
     ['supertonic', 'SupertonicForConditionalGeneration'],
+    ['gradium_phonon_tts', 'GradiumPhononTTSForConditionalGeneration'],
 ]);
 
 const MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES = new Map([
@@ -253,6 +256,7 @@ export const MODEL_FOR_SEQ_TO_SEQ_CAUSAL_LM_MAPPING_NAMES = new Map([
     ['bart', 'BartForConditionalGeneration'],
     ['mbart', 'MBartForConditionalGeneration'],
     ['marian', 'MarianMTModel'],
+    ['versormt', 'VersorMTForConditionalGeneration'],
     ['m2m_100', 'M2M100ForConditionalGeneration'],
     ['blenderbot', 'BlenderbotForConditionalGeneration'],
     ['blenderbot-small', 'BlenderbotSmallForConditionalGeneration'],
@@ -276,6 +280,7 @@ export const MODEL_FOR_CAUSAL_LM_MAPPING_NAMES = new Map([
     ['afmoe', 'AfmoeForCausalLM'],
     ['lfm2', 'Lfm2ForCausalLM'],
     ['lfm2_moe', 'Lfm2MoeForCausalLM'],
+    ['lfm3', 'Lfm3ForCausalLM'],
     ['smollm3', 'SmolLM3ForCausalLM'],
     ['exaone', 'ExaoneForCausalLM'],
     ['olmo', 'OlmoForCausalLM'],
@@ -400,6 +405,7 @@ const MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING_NAMES = new Map([
     ['qwen3_5', 'Qwen3_5ForConditionalGeneration'],
     ['qwen3_5_moe', 'Qwen3_5MoeForConditionalGeneration'],
     ['lfm2_vl', 'Lfm2VlForConditionalGeneration'],
+    ['lfm3_vl', 'Lfm3VlForConditionalGeneration'],
     ['idefics3', 'Idefics3ForConditionalGeneration'],
     ['smolvlm', 'SmolVLMForConditionalGeneration'],
     ['paligemma', 'PaliGemmaForConditionalGeneration'],
@@ -636,6 +642,11 @@ const CUSTOM_MAPPING = [
         MODEL_TYPES.ImageAudioTextToText,
     ],
     ['SupertonicForConditionalGeneration', ALL_MODEL_FILES.SupertonicForConditionalGeneration, MODEL_TYPES.Supertonic],
+    [
+        'GradiumPhononTTSForConditionalGeneration',
+        ALL_MODEL_FILES.GradiumPhononTTSForConditionalGeneration,
+        MODEL_TYPES.GradiumPhononTTS,
+    ],
     ['ChatterboxModel', ALL_MODEL_FILES.ChatterboxModel, MODEL_TYPES.Chatterbox],
     ['EmbeddingGemma2Model', ALL_MODEL_FILES.EmbeddingGemma2Model, MODEL_TYPES.MultimodalEncoder],
 

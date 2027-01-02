@@ -25,23 +25,16 @@ export function pathJoin(...parts) {
  * Determines whether the given string is a valid URL.
  * @param {string|URL} string The string to test for validity as a URL.
  * @param {string[]} [protocols=null] A list of valid protocols. If specified, the protocol must be in this list.
- * @param {string[]} [validHosts=null] A list of valid hostnames. If specified, the URL's hostname must be in this list.
  * @returns {boolean} True if the string is a valid URL, false otherwise.
  */
-export function isValidUrl(string, protocols = null, validHosts = null) {
+export function isValidUrl(string, protocols = null) {
     let url;
     try {
         url = new URL(string);
     } catch (_) {
         return false;
     }
-    if (protocols && !protocols.includes(url.protocol)) {
-        return false;
-    }
-    if (validHosts && !validHosts.includes(url.hostname)) {
-        return false;
-    }
-    return true;
+    return !protocols || protocols.includes(url.protocol);
 }
 
 /**
@@ -132,7 +125,7 @@ export function handleError(status, remoteURL, fatal) {
  *
  * @param {Response|import('./FileResponse.js').FileResponse} response The Response object to read
  * @param {(data: {progress: number, loaded: number, total: number}) => void} progress_callback The function to call with progress updates
- * @param {number} [expectedSize] The expected size of the file (used when content-length header is missing)
+ * @param {number} [expectedSize] Size used for the progress total when Content-Length is missing. The returned buffer is only the bytes read.
  * @returns {Promise<Uint8Array>} A Promise that resolves with the Uint8Array buffer
  */
 export async function readResponse(response, progress_callback, expectedSize) {
@@ -180,7 +173,9 @@ export async function readResponse(response, progress_callback, expectedSize) {
     // Actually read
     await read();
 
-    return buffer;
+    // Content-Length and expectedSize only size the buffer so progress can be
+    // reported. A body that ends early is not padded out to that length.
+    return loaded === buffer.length ? buffer : buffer.slice(0, loaded);
 }
 
 /**

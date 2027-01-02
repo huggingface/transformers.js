@@ -76,6 +76,7 @@ function getNormalizedConfig(config) {
         case 'gemma3n':
         case 'gemma4':
         case 'lfm2_vl':
+        case 'lfm3_vl':
         case 'chatterbox':
         case 'lighton_ocr':
         case 'glm_ocr':
@@ -127,6 +128,7 @@ function getNormalizedConfig(config) {
         case 'afmoe':
         case 'lfm2':
         case 'lfm2_moe':
+        case 'lfm3':
         case 'smollm3':
         case 'olmo':
         case 'olmo2':
@@ -152,6 +154,7 @@ function getNormalizedConfig(config) {
         case 'phi3':
         case 'phi3_v':
         case 'llava_qwen2':
+        case 'gradium_phonon_tts':
             mapping['num_heads'] = 'num_key_value_heads';
             mapping['num_layers'] = 'num_hidden_layers';
             mapping['hidden_size'] = 'hidden_size';
@@ -245,6 +248,7 @@ function getNormalizedConfig(config) {
         case 'bart':
         case 'mbart':
         case 'marian':
+        case 'versormt':
         case 'whisper':
         case 'lite-whisper':
         case 'm2m_100':
@@ -283,6 +287,15 @@ function getNormalizedConfig(config) {
             mapping['num_encoder_heads'] = 'encoder_num_key_value_heads';
             mapping['encoder_hidden_size'] = mapping['decoder_hidden_size'] = 'hidden_size';
             break;
+        case 'cohere_asr_v2': {
+            const decoder = /** @type {any} */ (config).decoder_config;
+            init_normalized_config = {
+                num_decoder_layers: decoder.num_hidden_layers,
+                num_decoder_heads: decoder.num_key_value_heads,
+                num_encoder_heads: decoder.num_attention_heads,
+            };
+            break;
+        }
         case 'cohere_asr':
             mapping['num_decoder_layers'] = 'num_hidden_layers';
             mapping['num_decoder_heads'] = 'num_key_value_heads';
@@ -351,10 +364,15 @@ export function getCacheNames(config, options) {
     /** @type {Set<string>} */
     const names = new Set();
 
-    if (['lfm2', 'lfm2_moe'].includes(config.model_type)) {
+    if (config.model_type === 'gradium_phonon_tts') {
+        const flow_names = getKeyValueNames(config, { prefix: pkv_prefix });
+        flow_names.add(`${pkv_prefix}.audio_latents`);
+        if (pkv_prefix === 'present') flow_names.add('audio_latents');
+        return flow_names;
+    } else if (['lfm2', 'lfm2_moe', 'lfm3'].includes(config.model_type)) {
         const { layer_types } = /** @type {any} */ (config);
         for (let i = 0; i < layer_types.length; ++i) {
-            if (layer_types[i] === 'full_attention') {
+            if (layer_types[i] === 'full_attention' || layer_types[i] === 'sliding_attention') {
                 names.add(`${pkv_prefix}.${i}.key`);
                 names.add(`${pkv_prefix}.${i}.value`);
             } else if (layer_types[i] === 'conv') {
@@ -444,7 +462,7 @@ export function getCacheNames(config, options) {
             names.add(`${pkv_prefix}.${i}.shift_state`);
         }
         return names;
-    } else if (['lfm2_vl', 'qwen3_5', 'qwen3_5_moe', 'voxtral_realtime'].includes(config.model_type)) {
+    } else if (['lfm2_vl', 'lfm3_vl', 'qwen3_5', 'qwen3_5_moe', 'voxtral_realtime'].includes(config.model_type)) {
         let subConfig;
         if (config.model_type === 'voxtral_realtime' && options?.session_name === 'audio_encoder') {
             subConfig = /** @type {any} */ (config).audio_config;
@@ -531,7 +549,14 @@ export class PretrainedConfig {
      */
     static async from_pretrained(
         pretrained_model_name_or_path,
-        { progress_callback = null, config = null, cache_dir = null, local_files_only = false, revision = 'main' } = {},
+        {
+            progress_callback = null,
+            config = null,
+            cache_dir = null,
+            local_files_only = false,
+            revision = 'main',
+            env: sessionEnv = {},
+        } = {},
     ) {
         if (config && !(config instanceof PretrainedConfig)) {
             config = new PretrainedConfig(config);
@@ -545,6 +570,7 @@ export class PretrainedConfig {
                 cache_dir,
                 local_files_only,
                 revision,
+                env: sessionEnv,
             }));
         return new this(data);
     }

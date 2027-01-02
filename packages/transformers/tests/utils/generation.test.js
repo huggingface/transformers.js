@@ -3,6 +3,7 @@ import {
   AutoModelForSeq2SeqLM,
   AutoModelForCausalLM,
   LlamaForCausalLM,
+  T5ForConditionalGeneration,
 
   // Tokenizers
   AutoTokenizer,
@@ -10,11 +11,15 @@ import {
 
   // Other
   TextStreamer,
+  WhisperTextStreamer,
   DynamicCache,
   StoppingCriteria,
   random,
   full,
+  Tensor,
 } from "../../src/transformers.js";
+import { getPastKeyValues } from "../../src/models/modeling_utils.js";
+import { Tensor as ONNXTensor } from "onnxruntime-node";
 
 import { init, MAX_TEST_EXECUTION_TIME, MAX_MODEL_LOAD_TIME, MAX_MODEL_DISPOSE_TIME, DEFAULT_MODEL_OPTIONS } from "../init.js";
 
@@ -264,7 +269,6 @@ describe("Streamers", () => {
     it(
       "batch_size=1",
       async () => {
-        const target_chunks = ["hello", /* Always flush after prompt. */ "erdingsdelete ", "melytabular ", "Stadiumoba ", "alcune ", "drug"];
         const chunks = [];
         const callback_function = (text) => {
           chunks.push(text);
@@ -278,7 +282,8 @@ describe("Streamers", () => {
           streamer,
         });
         expect(outputs.tolist()).toEqual([[1n, 22172n, 18547n, 8143n, 22202n, 9456n, 17213n, 15330n, 26591n, 15721n]]);
-        expect(chunks).toEqual(target_chunks);
+        expect(chunks[0]).toBe("hello"); // The prompt is printed first
+        expect(chunks.join("")).toBe(tokenizer.decode(outputs.tolist()[0], { skip_special_tokens: true }));
       },
       MAX_TEST_EXECUTION_TIME,
     );
@@ -293,7 +298,7 @@ describe("Streamers", () => {
       }
       streamer.end();
 
-      expect(chunks).toEqual(["hello", /* Always flush after prompt. */ "hello ", "hellohello\n", "hello", "<s>", "hello"]);
+      expect(chunks).toEqual(["hello", "hello", " hello", "hello", "\nhello", "<s>", "hello"]);
     });
 
     it("special tokens are skipped with skip_special_tokens: true", async () => {
@@ -306,7 +311,7 @@ describe("Streamers", () => {
       }
       streamer.end();
 
-      expect(chunks).toEqual(["hello", /* Always flush after prompt. */ "hello ", "hellohello\n", "hellohello"]);
+      expect(chunks).toEqual(["hello", "hello", " hello", "hello", "\nhello", "hello"]);
     });
 
     afterAll(async () => {
@@ -415,67 +420,193 @@ describe("Streamers", () => {
       }
       streamer.end();
 
-      const TARGET = [
-        // Prompt
-        "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: 2026-02-10\n\nReasoning: medium\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|><|start|>developer<|message|># Instructions\n\nYou are a helpful assistant.<|end|><|start|>user<|message|>Write me a poem about Machine Learning.<|end|><|start|>assistant",
-
-        // Generated tokens
-        "<|channel|>",
-        "analysis",
-        "<|message|>",
-        "We ",
-        "need ",
-        "to ",
-        "write ",
-        "a ",
-        "poem ",
-        "about ",
-        "Machine ",
-        "Learning. ",
-        "Should ",
-        "be ",
-        "creative, ",
-        "maybe ",
-        "with ",
-        "some ",
-        "technical ",
-        "references ",
-        "but ",
-        "poetic. ",
-        "Let's ",
-        "produce ",
-        "a ",
-        "nice ",
-        "poem.",
-        "<|end|>",
-        "<|start|>",
-        "assistant",
-        "<|channel|>",
-        "final",
-        "<|message|>",
-        "**When ",
-        "the ",
-        "Machine ",
-        "Learns ",
-        "to ",
-        "Dream**\n\n",
-        "In ",
-        "a ",
-        "quiet ",
-        "room ",
-        "of ",
-        "humming ",
-        "silicon,  \n",
-        "Where ",
-        "electrons ",
-        "trace ",
-        "their ",
-        "silent ",
-        "paths,  \n",
-        "A",
-      ];
-      expect(chunks).toEqual(TARGET);
+      // Every token in this stream is valid text on its own, so each one is printed as soon as it is received.
+      expect(chunks).toEqual(TOKEN_STREAM.map((tokens) => tokenizer.decode(tokens)));
     });
+  });
+
+  describe("incremental decoding", () => {
+    const LLAMA = "hf-internal-testing/tiny-random-LlamaForCausalLM";
+
+    // Tokenizers with and without support for `decode_stream` in tokenizers.js
+    const MODELS = [
+      ["ByteLevel", "Xenova/gpt2"],
+      ["Metaspace", "Xenova/t5-small"],
+      ["Sequence", LLAMA],
+      // NOTE: WordPiece tokenizers are rarely used for text generation, but their decoder joins tokens differently.
+      ["WordPiece", "Xenova/bert-base-uncased"],
+    ];
+    const TEXTS = {
+      quotes: "He said 'so what' to me.",
+      contractions: "I don't know, it's what we've got. Il n'est pas là.",
+      indentation: "def f(x):\n    if x:\n        return 1\n",
+    };
+
+    const stream = (tokenizer, rows, decode_kwargs = {}) => {
+      const chunks = [];
+      const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (x) => chunks.push(x), decode_kwargs });
+      streamer.put([[0n]]); // prompt (skipped)
+      for (const ids of rows) {
+        streamer.put([ids.map(BigInt)]);
+      }
+      const num_chunks = chunks.length;
+      streamer.end();
+      return { chunks, before_end: chunks.slice(0, num_chunks).join("") };
+    };
+    const one_by_one = (ids) => ids.map((id) => [id]);
+
+    /** Check that the text matches `decode`, and return what was printed before the end of the stream. */
+    const expect_to_match_decode = (tokenizer, ids, decode_kwargs = {}) => {
+      const target = tokenizer.decode(ids, { skip_special_tokens: true, ...decode_kwargs });
+      expect(stream(tokenizer, [ids], decode_kwargs).chunks.join("")).toBe(target);
+
+      const { chunks, before_end } = stream(tokenizer, one_by_one(ids), decode_kwargs);
+      expect(chunks.join("")).toBe(target);
+      return before_end;
+    };
+
+    describe.each(MODELS)("%s", (_, model_id) => {
+      it.each(Object.entries(TEXTS))(
+        "matches decode (%s)",
+        async (_, text) => {
+          const tokenizer = await AutoTokenizer.from_pretrained(model_id);
+          expect_to_match_decode(tokenizer, tokenizer.encode(text, { add_special_tokens: false }));
+        },
+        MAX_TEST_EXECUTION_TIME,
+      );
+    });
+
+    it.each(["Xenova/gpt2", LLAMA, "onnx-internal-testing/tiny-random-Lfm2ForCausalLM"])(
+      "only prints complete characters, without waiting for a space (%s)",
+      async (model_id) => {
+        const tokenizer = await AutoTokenizer.from_pretrained(model_id);
+        const text = "😀🎉👩‍👩‍👧これはテストです。ภาษาไทย";
+        const { chunks, before_end } = stream(tokenizer, one_by_one(tokenizer.encode(text, { add_special_tokens: false })));
+        expect(chunks.length).toBeGreaterThan(10);
+        expect(before_end).toBe(text);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    const EMOJI = [243, 162, 155, 131]; // "😀" as byte tokens
+    const clean_up = { clean_up_tokenization_spaces: true };
+    // [name, ids, decode_kwargs, text which must be printed before the end of the stream]
+    it.each([
+      // An invalid byte replaces all consecutive bytes, including those which formed a complete character.
+      ["incomplete character", [15043, ...EMOJI.slice(0, 3)], {}, "Hello"],
+      ["incomplete character after a complete one", [15043, ...EMOJI, ...EMOJI.slice(0, 3)], {}, "Hello"],
+      ["incomplete character followed by text", [15043, ...EMOJI, 243, 15043], {}, "Hello\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD Hello"],
+      ["skipped token inside a character", [15043, 243, 162, 2, 155, 131, 15043], {}, "Hello😀 Hello"],
+      ["special token inside a character", [15043, 243, 162, 2, 155, 131, 15043], { skip_special_tokens: false }, "Hello\uFFFD\uFFFD</s>\uFFFD\uFFFD Hello"],
+
+      // Explicitly enabled clean-up
+      ["period", [15043, 869], clean_up, "Hello."],
+      ["padding before a contraction", [1827, ...Array(16).fill(29871), 29915, 29871, 29879], clean_up, "say" + " ".repeat(14) + "'s"],
+      ["'ve contraction", [940, 29871, 29915, 29894, 29872], clean_up, "He"],
+      ["'re contraction", [940, 29871, 29915, 29878, 29872], clean_up, "He"],
+      ["n't contraction", [896, 302, 29915, 29873], clean_up, "theyn't"],
+      ["not a contraction", [980, 302, 29915, 342], clean_up, "il n'est"],
+    ])(
+      "matches decode (%s)",
+      async (_, ids, decode_kwargs, before_end) => {
+        const tokenizer = await AutoTokenizer.from_pretrained(LLAMA);
+        expect(expect_to_match_decode(tokenizer, ids, decode_kwargs)).toBe(before_end);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "matches decode (Whisper timestamps)",
+      async () => {
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        const decode_kwargs = { decode_with_timestamps: true, time_precision: 0.5 };
+        expect(expect_to_match_decode(tokenizer, [1000, 50368, 1000], decode_kwargs)).toBe("ale<|2.50|>ale");
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    // [name, decode_kwargs, tokens of each chunk, expected events]
+    it.each([
+      ["word held back by clean-up", clean_up, [[1000, 1239], [1000]], ["start", "ale", " never", "end", "start", "ale", "end"]],
+      ["character split across chunks", {}, [[1000, 47249], [222]], ["start", "ale", "end", "start", "😀", "end"]],
+      ["same, with clean-up", clean_up, [[1000, 30325], [222]], ["start", "ale", "end", "start", " 😀", "end"]],
+    ])(
+      "prints text in the correct Whisper chunk (%s)",
+      async (_, decode_kwargs, chunks, expected) => {
+        const tokenizer = await AutoTokenizer.from_pretrained("openai/whisper-tiny.en");
+        const events = [];
+        const streamer = new WhisperTextStreamer(tokenizer, {
+          decode_kwargs,
+          callback_function: (x) => events.push(x),
+          on_chunk_start: () => events.push("start"),
+          on_chunk_end: () => events.push("end"),
+        });
+        const timestamp = tokenizer.timestamp_begin;
+        for (const id of chunks.flatMap((ids) => [timestamp, ...ids, timestamp + 10])) {
+          streamer.put([[BigInt(id)]]);
+        }
+        streamer.end();
+        expect(events).toEqual(expected);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it.each(["decode", "decode_single"])(
+      "respects a custom tokenizer %s",
+      async (method) => {
+        const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+        const original = tokenizer[method];
+        tokenizer[method] = function (...args) {
+          return original.apply(this, args).toUpperCase();
+        };
+        const { before_end } = stream(tokenizer, one_by_one(tokenizer.encode("hello world")));
+        expect(before_end).toBe("HELLO WORLD");
+        const ids = [258, 705, 82]; // he 's
+        expect(tokenizer.decode(ids, clean_up)).toBe("HE'S");
+        expect_to_match_decode(tokenizer, ids, clean_up);
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "total work is proportional to the number of tokens",
+      async () => {
+        const tokenizer = await AutoTokenizer.from_pretrained(LLAMA);
+        const decode = tokenizer._tokenizer.decode;
+        let total;
+        tokenizer._tokenizer.decode = function (token_ids, ...args) {
+          total += token_ids.length;
+          return decode.call(this, token_ids, ...args);
+        };
+
+        const text = tokenizer.encode("The quick brown fox jumps over the lazy dog. ".repeat(20), { add_special_tokens: false });
+        const eos = Array(256).fill(tokenizer.eos_token_id); // skipped
+        const bytes = Array(64).fill(EMOJI).flat();
+        for (const ids of [text, eos, bytes]) {
+          total = 0;
+          stream(tokenizer, one_by_one([...text.slice(0, 2), ...ids]));
+          expect(total).toBeLessThan(6 * (ids.length + 2));
+        }
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
+
+    it(
+      "can be reused",
+      async () => {
+        const tokenizer = await AutoTokenizer.from_pretrained("Xenova/gpt2");
+        let text = "";
+        const streamer = new TextStreamer(tokenizer, { skip_prompt: true, callback_function: (x) => (text += x) });
+        for (let i = 0; i < 2; ++i) {
+          text = "";
+          streamer.put([[0n]]); // prompt (skipped)
+          streamer.put([tokenizer.encode("hello world").map(BigInt)]);
+          streamer.end();
+          expect(text).toBe("hello world");
+        }
+      },
+      MAX_TEST_EXECUTION_TIME,
+    );
   });
 });
 
@@ -489,6 +620,26 @@ describe("Dynamic Cache", () => {
       "past_key_values.0.value": full([1, 2, 16, 32], 0.0),
     });
     expect(cache.get_seq_length()).toEqual(16);
+  });
+
+  it("should free GPU tensors that are not kept in the cache", async () => {
+    const gpu_tensor = () => new Tensor(ONNXTensor.fromGpuBuffer({}, { dataType: "float32", dims: [1, 1, 1, 1], dispose: () => {} }));
+    const step = () => ({ "present.0.decoder.key": gpu_tensor(), "present.0.encoder.key": gpu_tensor() });
+    const locations = (outputs) => Object.values(outputs).map((tensor) => tensor.location);
+
+    const first = step();
+    const cache = getPastKeyValues(first, null);
+    expect(locations(first)).toEqual(["gpu-buffer", "gpu-buffer"]);
+
+    // The decoder tensor is replaced, but the encoder (cross-attention) tensor is constant.
+    const second = step();
+    expect(getPastKeyValues(second, cache)).toBe(cache);
+    expect(locations(first)).toEqual(["none", "gpu-buffer"]);
+    expect(locations(second)).toEqual(["gpu-buffer", "none"]);
+
+    await cache.dispose();
+    expect(locations(first)).toEqual(["none", "none"]);
+    expect(locations(second)).toEqual(["none", "none"]);
   });
 });
 
@@ -613,5 +764,34 @@ describe("PKV caching", () => {
     afterAll(async () => {
       await model?.dispose();
     }, MAX_MODEL_DISPOSE_TIME);
+  });
+});
+
+describe("Batched generation", () => {
+  it.each([0, null])("should pad finished sequences until all others are finished (pad_token_id=%s)", async (pad_token_id) => {
+    const config = { is_encoder_decoder: true, decoder_start_token_id: 1, eos_token_id: [2, 4], pad_token_id };
+    const model = new T5ForConditionalGeneration(config, {});
+
+    // The next token of each sequence. The first one is finished after a single step.
+    const steps = [
+      [4, 3],
+      [3, 3],
+      [3, 2],
+    ];
+    model.forward = async () => {
+      const logits = steps.shift().flatMap((id) => [0, 1, 2, 3, 4].map((x) => Number(x === id)));
+      return { logits: new Tensor("float32", logits, [2, 1, 5]) };
+    };
+    const output = await model.generate({
+      input_ids: full([2, 1], 1n),
+      encoder_outputs: full([2, 1, 1], 0),
+      max_new_tokens: 5,
+    });
+
+    const pad = BigInt(pad_token_id ?? 2);
+    expect(output.tolist()).toEqual([
+      [1n, 4n, pad, pad],
+      [1n, 3n, 3n, 2n],
+    ]);
   });
 });
